@@ -37,4 +37,9 @@
     <string name="recitation_action_play">Play</string>
     <string name="recitation_action_pause">Pause</string>
     <string name="recitation_action_close">Close player</string>
+    <string name="location_enable_button">ENABLE LOCATION</string>
+    <string name="location_finding_status">FINDING LOCATION...</string>
+    <string name="location_permission_needed">Allow location access for accurate prayer times and Qibla direction.</string>
+    <string name="location_unavailable_retry">Could not determine your location. Move outdoors or try again.</string>
+    <string name="prayer_location_needed">TAP TO ENABLE LOCATION</string>
 </resources>

@@ -432,19 +432,18 @@ fun QuranFullPlayerOverlay(
                                     }
 
                                     if (arabicText.isNotBlank()) {
-                                        val arabicSize = settings.fontSize.coerceIn(24, 34)
+                                        val arabicSize = settings.fontSize.coerceIn(22, 38)
                                         Text(
                                             text = arabicText,
-                                            style = MaterialTheme.typography.headlineSmall.copy(
-                                                fontSize = arabicSize.sp,
-                                                lineHeight = (arabicSize * 1.75f).sp,
-                                                textDirection = TextDirection.Rtl
+                                            style = SabrZenTypography.arabicAyahStyle(
+                                                fontSizeSp = arabicSize,
+                                                scriptStyle = settings.quranScript
                                             ),
                                             color = MaterialTheme.colorScheme.onBackground,
                                             textAlign = TextAlign.End,
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(top = 4.dp, bottom = 12.dp)
+                                                .padding(top = 6.dp, bottom = 14.dp)
                                         )
                                     }
 

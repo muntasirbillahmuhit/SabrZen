@@ -389,12 +389,12 @@ internal fun QuranCategoryContent(
                     DotMatrixBadge(text = "${settings.fontSize}", accentRed = true)
                 }
                 Slider(
-                    value = settings.fontSize.toFloat(),
+                    value = settings.fontSize.toFloat().coerceIn(20f, 38f),
                     onValueChange = { value ->
                         onUpdateSettings(settings.copy(fontSize = (value / 2f).toInt() * 2))
                     },
-                    valueRange = 18f..34f,
-                    steps = 7,
+                    valueRange = 20f..38f,
+                    steps = 8,
                     colors = SliderDefaults.colors(
                         thumbColor = tokens.signalRed,
                         activeTrackColor = tokens.signalRed,
@@ -412,13 +412,13 @@ internal fun QuranCategoryContent(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .padding(12.dp)
+                        .padding(horizontal = 14.dp, vertical = 14.dp)
                 ) {
                     Text(
                         text = sampleText,
-                        style = MaterialTheme.typography.headlineSmall.copy(
-                            fontSize = settings.fontSize.sp,
-                            lineHeight = (settings.fontSize * 1.55f).sp
+                        style = SabrZenTypography.arabicAyahStyle(
+                            fontSizeSp = settings.fontSize,
+                            scriptStyle = settings.quranScript
                         ),
                         color = MaterialTheme.colorScheme.onSurface,
                         textAlign = TextAlign.End,

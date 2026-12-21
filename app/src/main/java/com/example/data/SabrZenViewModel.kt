@@ -19,6 +19,7 @@ import com.example.R
 import com.example.audio.QuranAudioDownloader
 import com.example.audio.QuranPlaybackManager
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -63,9 +64,13 @@ data class SabrZenUiState(
     val tasbeehPhraseIndex: Int = 0,
     val tasbeehLifetime: Int = 0,
     val bookmarkedAyahKeys: Set<String> = emptySet(),
+    val lastPlayedBookmark: PlaybackBookmark? = null,
+    val prayerHistory: PrayerHistorySummary = PrayerHistorySummary(),
     val qiblaBearing: Double = 0.0,
     val kaabaDistanceKm: Int = 0,
-    val altitudeMeters: Double = 0.0
+    val altitudeMeters: Double = 0.0,
+    val isLocating: Boolean = false,
+    val locationError: String? = null
 ) {
     val completedPrayersCount: Int get() = prayerChecked.values.count { it }
     val prayerProgressFraction: Float get() = completedPrayersCount / 5f
@@ -170,7 +175,9 @@ class SabrZenViewModel(application: Application) : AndroidViewModel(application)
     init {
         playbackManager.updateCatalog(_surahs.value)
         playbackManager.reattachActiveSessionIfRunning()
-        ensureNotificationChannel(application)
+        viewModelScope.launch(Dispatchers.IO) {
+            ensureNotificationChannel(application)
+        }
         registerSystemTimeReceiver(application)
         refreshLocationIfPermitted()
         registerLocationUpdatesIfPermitted()
@@ -184,13 +191,35 @@ class SabrZenViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             var lastSurah: Int? = null
             var lastAyah: Int = -1
+            var lastReciterId: String = ""
             recitationState.collect { state ->
                 val surah = state.currentSurahNumber
                 val ayah = state.currentAyahInSurah
-                if (surah != null && (surah != lastSurah || ayah != lastAyah)) {
+                val reciterId = state.selectedReciter.id
+                if (surah != null && (surah != lastSurah || ayah != lastAyah || reciterId != lastReciterId)) {
+                    val ayahChanged = surah != lastSurah || ayah != lastAyah
                     lastSurah = surah
                     lastAyah = ayah
-                    loadTranslationsForCurrentAyah(surah, ayah)
+                    lastReciterId = reciterId
+                    if (ayahChanged) {
+                        loadTranslationsForCurrentAyah(surah, ayah)
+                    }
+                    val bookmark = PlaybackBookmark(
+                        surahNumber = surah,
+                        ayahInSurah = ayah.coerceAtLeast(1),
+                        reciterId = reciterId,
+                        positionMs = state.positionMs.coerceAtLeast(0L)
+                    )
+                    repo.savePlaybackBookmark(
+                        surahNumber = bookmark.surahNumber,
+                        ayahInSurah = bookmark.ayahInSurah,
+                        reciterId = bookmark.reciterId,
+                        positionMs = bookmark.positionMs
+                    )
+                    _uiState.update { current ->
+                        if (current.lastPlayedBookmark == bookmark) current
+                        else current.copy(lastPlayedBookmark = bookmark)
+                    }
                 }
             }
         }
@@ -381,7 +410,10 @@ class SabrZenViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun loadFullQuranCatalog() {
-        ensureFullCatalogDeferred()
+        viewModelScope.launch {
+            delay(180L)
+            ensureFullCatalogDeferred()
+        }
     }
 
     fun playSurah(surahNumber: Int, startAyahInSurah: Int = 1) {
@@ -398,6 +430,11 @@ class SabrZenViewModel(application: Application) : AndroidViewModel(application)
                 playbackManager.playSurah(surahNumber, startAyahInSurah)
             }
         }
+    }
+
+    fun resumeLastPlayed() {
+        val bookmark = _uiState.value.lastPlayedBookmark ?: repo.loadPlaybackBookmark() ?: return
+        playSurah(bookmark.surahNumber, bookmark.ayahInSurah)
     }
 
     fun toggleRecitationPlayPause() = playbackManager.togglePlayPause()
@@ -609,6 +646,7 @@ class SabrZenViewModel(application: Application) : AndroidViewModel(application)
         val clockParts = formatClock(now, deviceTz, settings.use24HourFormat)
         val dateText = formatGregorianDate(now, deviceTz)
 
+        val initialChecked = repo.loadPrayerTrackerForToday()
         return SabrZenUiState(
             settings = settings,
             currentTimeText = clockParts.first,
@@ -619,13 +657,15 @@ class SabrZenViewModel(application: Application) : AndroidViewModel(application)
             prayerTimes = prayerTimes,
             nextPrayer = nextPrayer,
             currentPrayerName = currentPrayer,
-            prayerChecked = repo.loadPrayerTrackerForToday(),
+            prayerChecked = initialChecked,
             streakDays = repo.loadStreak(),
             tasbeehCount = repo.loadTasbeehCount(),
             tasbeehTarget = repo.loadTasbeehTarget(),
             tasbeehPhraseIndex = repo.loadTasbeehPhraseIndex(),
             tasbeehLifetime = repo.loadTasbeehLifetime(),
             bookmarkedAyahKeys = repo.loadBookmarks(),
+            lastPlayedBookmark = repo.loadPlaybackBookmark(),
+            prayerHistory = repo.loadPrayerHistorySummary(todayChecked = initialChecked),
             qiblaBearing = if (settings.hasCoordinates) {
                 PrayerCalculator.calculateQiblaDirection(settings.latitude, settings.longitude)
             } else 0.0,
@@ -637,8 +677,13 @@ class SabrZenViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun startClockTicker() {
+        val initialTz = TimeZone.getTimeZone(
+            _uiState.value.prayerTimes.timezone.ifBlank { TimeZone.getDefault().id }
+        )
+        lastTickerDateKey = AladhanMapper.formatDatePath(Date(), initialTz)
         viewModelScope.launch {
             while (true) {
+                delay(1000L)
                 val now = Date()
                 refreshTimeAndPrayerData(now)
                 val activeTz = TimeZone.getTimeZone(
@@ -650,7 +695,6 @@ class SabrZenViewModel(application: Application) : AndroidViewModel(application)
                     syncPrayerTimes(force = false)
                 }
                 lastTickerDateKey = todayKey
-                delay(1000L)
             }
         }
     }
@@ -658,10 +702,14 @@ class SabrZenViewModel(application: Application) : AndroidViewModel(application)
     private fun reloadPrayerTrackerForToday() {
         val checked = repo.loadPrayerTrackerForToday()
         val streak = repo.loadStreak()
+        val history = repo.loadPrayerHistorySummary(todayChecked = checked)
         lastStreakDate = repo.loadStreakDate()
         _uiState.update { state ->
-            if (state.prayerChecked == checked && state.streakDays == streak) state
-            else state.copy(prayerChecked = checked, streakDays = streak)
+            if (state.prayerChecked == checked &&
+                state.streakDays == streak &&
+                state.prayerHistory == history
+            ) state
+            else state.copy(prayerChecked = checked, streakDays = streak, prayerHistory = history)
         }
     }
 
@@ -899,7 +947,49 @@ class SabrZenViewModel(application: Application) : AndroidViewModel(application)
             locationSource = LocationSource.AUTO_GPS,
             timezone = TimeZone.getDefault().id
         )
+        _uiState.update { it.copy(isLocating = false, locationError = null) }
         updateSettingsInternal(updated, altitudeOverride = result.altitudeMeters)
+    }
+
+    fun requestLocationAndRefresh() {
+        val app = getApplication<Application>()
+        if (!LocationHelper.hasLocationPermission(app)) {
+            onLocationPermissionDenied()
+            return
+        }
+        if (_uiState.value.settings.locationSource != LocationSource.AUTO_GPS) {
+            val switched = _uiState.value.settings.copy(locationSource = LocationSource.AUTO_GPS)
+            repo.saveSettings(switched)
+            _uiState.update { it.copy(settings = switched) }
+        }
+        _uiState.update { it.copy(isLocating = true, locationError = null) }
+        if (locationListener == null) {
+            registerLocationUpdatesIfPermitted()
+        }
+        LocationHelper.fetchDeviceLocation(app) { result ->
+            if (result != null) {
+                applyGpsLocation(result)
+                syncPrayerTimes(force = true)
+            } else {
+                val hasCoords = _uiState.value.settings.hasCoordinates
+                _uiState.update {
+                    it.copy(
+                        isLocating = false,
+                        locationError = if (hasCoords) null else app.getString(R.string.location_unavailable_retry)
+                    )
+                }
+            }
+        }
+    }
+
+    fun onLocationPermissionDenied() {
+        val app = getApplication<Application>()
+        _uiState.update {
+            it.copy(
+                isLocating = false,
+                locationError = if (it.settings.hasCoordinates) null else app.getString(R.string.location_permission_needed)
+            )
+        }
     }
 
     fun refreshLocationIfPermitted() {
@@ -1097,6 +1187,8 @@ class SabrZenViewModel(application: Application) : AndroidViewModel(application)
             null
         }
         repo.savePrayerTracker(nextState.prayerChecked, nextState.streakDays, persistedStreakDate)
+        val updatedHistory = repo.loadPrayerHistorySummary(todayChecked = nextState.prayerChecked)
+        _uiState.update { it.copy(prayerHistory = updatedHistory) }
     }
 
     fun incrementTasbeeh() {

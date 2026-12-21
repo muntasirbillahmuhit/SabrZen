@@ -398,28 +398,40 @@ fun HomeScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        } else if (!uiState.settings.hasCoordinates) {
+                            Text(
+                                text = if (uiState.isLocating) {
+                                    stringResource(R.string.location_finding_status)
+                                } else {
+                                    stringResource(R.string.prayer_location_needed)
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.signalRed,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("home_prayer_location_hint")
+                            )
                         }
                     }
-                    if (uiState.settings.hasCoordinates) {
-                        IconButton(
-                            onClick = onRefreshPrayerTimes,
-                            enabled = !uiState.isSyncingPrayerTimes,
-                            modifier = Modifier.testTag("home_refresh_prayers_button")
-                        ) {
-                            if (uiState.isSyncingPrayerTimes) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = tokens.signalRed
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = SabrZenIcons.Refresh,
-                                    contentDescription = stringResource(R.string.prayer_refresh_desc),
-                                    tint = tokens.textMuted,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
+                    val isBusy = uiState.isSyncingPrayerTimes || uiState.isLocating
+                    IconButton(
+                        onClick = onRefreshPrayerTimes,
+                        enabled = !isBusy,
+                        modifier = Modifier.testTag("home_refresh_prayers_button")
+                    ) {
+                        if (isBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = tokens.signalRed
+                            )
+                        } else {
+                            Icon(
+                                imageVector = SabrZenIcons.Refresh,
+                                contentDescription = stringResource(R.string.prayer_refresh_desc),
+                                tint = if (uiState.settings.hasCoordinates) tokens.textMuted else tokens.signalRed,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
                 }
@@ -594,10 +606,7 @@ fun HomeScreen(
                 Spacer(modifier = Modifier.height(14.dp))
                 Text(
                     text = ayah.text,
-                    style = MaterialTheme.typography.headlineSmall.copy(
-                        fontSize = 23.sp,
-                        lineHeight = 36.sp
-                    ),
+                    style = SabrZenTypography.arabicAyahStyle(24),
                     color = MaterialTheme.colorScheme.onBackground,
                     textAlign = TextAlign.End,
                     modifier = Modifier.fillMaxWidth()

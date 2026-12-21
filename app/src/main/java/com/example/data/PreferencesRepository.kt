@@ -9,23 +9,25 @@ class PreferencesRepository(context: Context) {
     private val appContext = context.applicationContext ?: context
     private val prefs: SharedPreferences = run {
         val current = appContext.getSharedPreferences("sabrzen_prefs", Context.MODE_PRIVATE)
-        val legacy = appContext.getSharedPreferences("ayahzen_prefs", Context.MODE_PRIVATE)
-        if (current.all.isEmpty() && legacy.all.isNotEmpty()) {
-            val editor = current.edit()
-            legacy.all.forEach { (key, value) ->
-                when (value) {
-                    is Boolean -> editor.putBoolean(key, value)
-                    is Float -> editor.putFloat(key, value)
-                    is Int -> editor.putInt(key, value)
-                    is Long -> editor.putLong(key, value)
-                    is String -> editor.putString(key, value)
-                    is Set<*> -> {
-                        @Suppress("UNCHECKED_CAST")
-                        editor.putStringSet(key, value as Set<String>)
+        if (current.all.isEmpty()) {
+            val legacy = appContext.getSharedPreferences("ayahzen_prefs", Context.MODE_PRIVATE)
+            if (legacy.all.isNotEmpty()) {
+                val editor = current.edit()
+                legacy.all.forEach { (key, value) ->
+                    when (value) {
+                        is Boolean -> editor.putBoolean(key, value)
+                        is Float -> editor.putFloat(key, value)
+                        is Int -> editor.putInt(key, value)
+                        is Long -> editor.putLong(key, value)
+                        is String -> editor.putString(key, value)
+                        is Set<*> -> {
+                            @Suppress("UNCHECKED_CAST")
+                            editor.putStringSet(key, value as Set<String>)
+                        }
                     }
                 }
+                editor.apply()
             }
-            editor.apply()
         }
         current
     }
@@ -116,7 +118,7 @@ class PreferencesRepository(context: Context) {
                 ?: "Muslim World League",
             madhab = prefs.getString("madhab", "Hanafi") ?: "Hanafi",
             highLatitudeRule = highLatRule,
-            fontSize = prefs.getInt("font_size", 22),
+            fontSize = prefs.getInt("font_size", 26),
             themeMode = themeMode,
             quranScript = quranScript,
             translationLanguage = TranslationCatalog.displayLabel(resolvedEdition),
@@ -205,10 +207,17 @@ class PreferencesRepository(context: Context) {
         streak: Int,
         streakDate: String? = null
     ) {
-        val todayKey = todayDateKey()
+        val today = LocalDate.now(TimeZone.getDefault().toZoneId())
+        val todayKey = today.toString()
+        val todayCount = PRAYER_NAMES.count { checked[it] == true }
+        val updatedHistory = loadPrayerHistoryMap(today).toMutableMap()
+        updatedHistory[todayKey] = todayCount
+        val encodedHistory = encodePrayerHistoryMap(updatedHistory, today)
+
         val editor = prefs.edit()
             .putString("tracker_date", todayKey)
             .putInt("tracker_streak", streak)
+            .putString("prayer_history_v1", encodedHistory)
         if (streakDate != null) {
             editor.putString("tracker_streak_date", streakDate)
         }
@@ -216,6 +225,101 @@ class PreferencesRepository(context: Context) {
             editor.putBoolean("tracker_$prayer", value)
         }
         editor.apply()
+    }
+
+    fun loadPrayerHistorySummary(
+        todayChecked: Map<String, Boolean>? = null
+    ): PrayerHistorySummary {
+        val today = LocalDate.now(TimeZone.getDefault().toZoneId())
+        val historyMap = loadPrayerHistoryMap(today).toMutableMap()
+        if (todayChecked != null) {
+            historyMap[today.toString()] = PRAYER_NAMES.count { todayChecked[it] == true }
+        }
+        return buildPrayerHistorySummary(historyMap, today)
+    }
+
+    private fun loadPrayerHistoryMap(today: LocalDate): Map<String, Int> {
+        val raw = prefs.getString("prayer_history_v1", null).orEmpty()
+        val cutoff = today.minusDays(HISTORY_WINDOW_DAYS.toLong() - 1L)
+        val result = linkedMapOf<String, Int>()
+        if (raw.isNotBlank()) {
+            raw.split(',').forEach { token ->
+                val parts = token.split(':')
+                if (parts.size != 2) return@forEach
+                val dateKey = parts[0].trim()
+                val count = parts[1].trim().toIntOrNull()?.coerceIn(0, 5) ?: return@forEach
+                val parsedDate = runCatching { LocalDate.parse(dateKey) }.getOrNull() ?: return@forEach
+                if (!parsedDate.isBefore(cutoff) && !parsedDate.isAfter(today)) {
+                    result[dateKey] = count
+                }
+            }
+        }
+        return result
+    }
+
+    private fun encodePrayerHistoryMap(map: Map<String, Int>, today: LocalDate): String {
+        val cutoff = today.minusDays(HISTORY_WINDOW_DAYS.toLong() - 1L)
+        return map.entries
+            .mapNotNull { (key, count) ->
+                val parsed = runCatching { LocalDate.parse(key) }.getOrNull() ?: return@mapNotNull null
+                if (parsed.isBefore(cutoff) || parsed.isAfter(today)) null
+                else key to count.coerceIn(0, 5)
+            }
+            .sortedBy { it.first }
+            .joinToString(",") { "${it.first}:${it.second}" }
+    }
+
+    private fun buildPrayerHistorySummary(
+        historyMap: Map<String, Int>,
+        today: LocalDate
+    ): PrayerHistorySummary {
+        val days = ArrayList<PrayerDayEntry>(HISTORY_WINDOW_DAYS)
+        var perfectDays = 0
+        var totalCompleted = 0
+        var longestStreak = 0
+        var runningStreak = 0
+
+        for (offset in (HISTORY_WINDOW_DAYS - 1) downTo 0) {
+            val date = today.minusDays(offset.toLong())
+            val key = date.toString()
+            val count = (historyMap[key] ?: 0).coerceIn(0, 5)
+            val isToday = offset == 0
+            if (count == 5) {
+                perfectDays++
+                runningStreak++
+                if (runningStreak > longestStreak) longestStreak = runningStreak
+            } else {
+                runningStreak = 0
+            }
+            totalCompleted += count
+            days.add(
+                PrayerDayEntry(
+                    dateKey = key,
+                    dayOfMonth = date.dayOfMonth,
+                    monthShort = date.month.name.take(3),
+                    completedCount = count,
+                    isToday = isToday
+                )
+            )
+        }
+
+        // Current streak counts consecutive 5/5 days ending today, or ending yesterday if today is still in progress.
+        var currentStreak = 0
+        val startIndex = if (days.lastOrNull()?.completedCount == 5) days.lastIndex else days.lastIndex - 1
+        for (idx in startIndex downTo 0) {
+            if (days[idx].completedCount == 5) currentStreak++ else break
+        }
+        val maxPossible = HISTORY_WINDOW_DAYS * 5
+        val rate = if (maxPossible > 0) ((totalCompleted * 100f) / maxPossible).toInt() else 0
+
+        return PrayerHistorySummary(
+            days = days,
+            perfectDays = perfectDays,
+            totalCompleted = totalCompleted,
+            completionRatePercent = rate,
+            longestStreak = longestStreak,
+            currentStreak = currentStreak
+        )
     }
 
     fun loadStreak(): Int = prefs.getInt("tracker_streak", 1)
@@ -290,6 +394,7 @@ class PreferencesRepository(context: Context) {
 
     companion object {
         private val PRAYER_NAMES = listOf("Fajr", "Dhuhr", "Asr", "Maghrib", "Isha")
+        private const val HISTORY_WINDOW_DAYS = 30
     }
 }
 

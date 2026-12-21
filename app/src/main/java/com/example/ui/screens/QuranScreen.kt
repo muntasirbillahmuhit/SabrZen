@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.*
 import com.example.ui.designsystem.*
+import com.example.ui.theme.AmiriFontFamily
 import com.example.ui.theme.SabrZenThemeTokens
 import com.example.ui.theme.SabrZenTypography
 import com.example.ui.theme.findActivity
@@ -71,11 +72,14 @@ fun QuranScreen(
     onCancelDownload: (Int) -> Unit,
     onDeleteOfflineSurah: (Int) -> Unit,
     onOpenSurah: (Int) -> Unit = {},
-    onOpenFullPlayer: () -> Unit = {}
+    onOpenFullPlayer: () -> Unit = {},
+    lastPlayedBookmark: PlaybackBookmark? = null,
+    onResumeLastPlayed: () -> Unit = {}
 ) {
     val tokens = SabrZenThemeTokens.colors
     var searchQuery by remember { mutableStateOf("") }
     var selectedSurahNumber by remember { mutableStateOf<Int?>(null) }
+    var pendingJumpAyah by remember { mutableStateOf<Int?>(null) }
     var filterTab by remember { mutableStateOf(QuranFilterTab.ALL) }
     var showReciterDialog by remember { mutableStateOf(false) }
 
@@ -147,8 +151,17 @@ fun QuranScreen(
             TranslationCatalog.resolveSingle(settings.selectedTranslationKey)
         }
 
+        LaunchedEffect(surah.number, pendingJumpAyah) {
+            val target = pendingJumpAyah ?: return@LaunchedEffect
+            val ayahIndex = surah.ayahs.indexOfFirst { it.numberInSurah == target }
+            if (ayahIndex >= 0) {
+                listState.scrollToItem(ayahIndex + 1)
+                pendingJumpAyah = null
+            }
+        }
+
         LaunchedEffect(isThisSurahLoaded, recitationState.currentAyahInSurah) {
-            if (isThisSurahLoaded && (recitationState.isPlaying || recitationState.isBuffering)) {
+            if (pendingJumpAyah == null && isThisSurahLoaded && (recitationState.isPlaying || recitationState.isBuffering)) {
                 val ayahIndex = surah.ayahs.indexOfFirst { it.numberInSurah == recitationState.currentAyahInSurah }
                 if (ayahIndex >= 0) {
                     listState.animateScrollToItem(ayahIndex + 1)
@@ -235,8 +248,9 @@ fun QuranScreen(
                         ) {
                             Text(
                                 text = surah.name,
-                                style = MaterialTheme.typography.displayMedium,
-                                color = MaterialTheme.colorScheme.onBackground
+                                style = SabrZenTypography.arabicAyahStyle(34, settings.quranScript),
+                                color = MaterialTheme.colorScheme.onBackground,
+                                textAlign = TextAlign.Center
                             )
                             Text(
                                 text = "${surah.englishNameTranslation.uppercase()} • ${surah.numberOfAyahs} AYAHS",
@@ -249,8 +263,9 @@ fun QuranScreen(
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
                                     text = "بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    color = MaterialTheme.colorScheme.onBackground
+                                    style = SabrZenTypography.arabicAyahStyle(24, settings.quranScript),
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    textAlign = TextAlign.Center
                                 )
                             }
 
@@ -513,8 +528,6 @@ fun QuranScreen(
                                 else -> ayah.text
                             }
                         }
-                        val lineMultiplier = if (settings.quranScript == QuranScriptStyle.INDOPAK) 1.75f else 1.58f
-
                         val styledArabic = remember(displayArabic, settings.showTajweed, tokens.signalRed) {
                             buildAnnotatedString {
                                 if (!settings.showTajweed) {
@@ -536,9 +549,9 @@ fun QuranScreen(
 
                         Text(
                             text = styledArabic,
-                            style = MaterialTheme.typography.headlineSmall.copy(
-                                fontSize = settings.fontSize.sp,
-                                lineHeight = (settings.fontSize * lineMultiplier).sp
+                            style = SabrZenTypography.arabicAyahStyle(
+                                fontSizeSp = settings.fontSize,
+                                scriptStyle = settings.quranScript
                             ),
                             color = MaterialTheme.colorScheme.onBackground,
                             textAlign = TextAlign.End,
@@ -883,7 +896,159 @@ fun QuranScreen(
                     )
                 }
 
-                if (filteredSurahs.isEmpty()) {
+                val resumeSurah = remember(lastPlayedBookmark, surahs) {
+                    lastPlayedBookmark?.let { bm -> surahs.firstOrNull { it.number == bm.surahNumber } }
+                }
+
+                if (filterTab == QuranFilterTab.BOOKMARKED) {
+                    val bookmarkedEntries = remember(bookmarkedAyahKeys, surahs, searchQuery) {
+                        val surahsByNum = surahs.associateBy { it.number }
+                        val q = searchQuery.trim()
+                        bookmarkedAyahKeys.mapNotNull { key ->
+                            val parts = key.split(":")
+                            if (parts.size != 2) return@mapNotNull null
+                            val sNum = parts[0].toIntOrNull() ?: return@mapNotNull null
+                            val aNum = parts[1].toIntOrNull() ?: return@mapNotNull null
+                            val surah = surahsByNum[sNum] ?: return@mapNotNull null
+                            val ayah = surah.ayahs.firstOrNull { it.numberInSurah == aNum } ?: return@mapNotNull null
+                            val matches = q.isBlank() ||
+                                surah.englishName.contains(q, ignoreCase = true) ||
+                                surah.number.toString() == q ||
+                                ayah.translation.contains(q, ignoreCase = true) ||
+                                ayah.bengaliTranslation.contains(q, ignoreCase = true) ||
+                                ayah.text.contains(q)
+                            if (matches) Triple(key, surah, ayah) else null
+                        }.sortedWith(compareBy({ it.second.number }, { it.third.numberInSurah }))
+                    }
+
+                    if (bookmarkedEntries.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = SabrZenIcons.BookmarkOutline,
+                                    contentDescription = null,
+                                    tint = tokens.textMuted,
+                                    modifier = Modifier.size(36.dp)
+                                )
+                                Text(
+                                    text = if (bookmarkedAyahKeys.isEmpty()) "NO SAVED AYAHS YET" else "NO BOOKMARKS MATCH SEARCH",
+                                    style = SabrZenTypography.dotLabel,
+                                    color = tokens.textMuted
+                                )
+                            }
+                        }
+                    } else {
+                        val activeEdition = remember(settings.selectedTranslationKey) {
+                            TranslationCatalog.resolveSingle(settings.selectedTranslationKey)
+                        }
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("quran_bookmarks_list"),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(bookmarkedEntries, key = { it.first }) { (bookmarkKey, surah, ayah) ->
+                                val previewTranslation = if (activeEdition.language == "bn") {
+                                    ayah.bengaliTranslation.ifBlank { ayah.translation }
+                                } else {
+                                    ayah.translation.ifBlank { ayah.bengaliTranslation }
+                                }
+                                SabrZenCard(
+                                    onClick = {
+                                        pendingJumpAyah = ayah.numberInSurah
+                                        selectedSurahNumber = surah.number
+                                    },
+                                    cornerRadius = 16.dp,
+                                    contentPadding = PaddingValues(14.dp),
+                                    modifier = Modifier.testTag("bookmark_item_${surah.number}_${ayah.numberInSurah}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            DotMatrixBadge(
+                                                text = bookmarkKey,
+                                                accentRed = true
+                                            )
+                                            Text(
+                                                text = surah.englishName,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = MaterialTheme.colorScheme.onBackground,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            IconButton(
+                                                onClick = { onPlaySurah(surah.number, ayah.numberInSurah) },
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .testTag("bookmark_play_${surah.number}_${ayah.numberInSurah}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = SabrZenIcons.Play,
+                                                    contentDescription = "Play ${surah.englishName} Ayah ${ayah.numberInSurah}",
+                                                    tint = MaterialTheme.colorScheme.onBackground,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { onToggleBookmark(surah.number, ayah.numberInSurah) },
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .testTag("bookmark_remove_${surah.number}_${ayah.numberInSurah}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = SabrZenIcons.BookmarkFilled,
+                                                    contentDescription = "Remove bookmark",
+                                                    tint = tokens.signalRed,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = ayah.text,
+                                        style = SabrZenTypography.arabicAyahStyle(
+                                            fontSizeSp = settings.fontSize.coerceIn(20, 28),
+                                            scriptStyle = settings.quranScript
+                                        ),
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                        textAlign = TextAlign.End,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    if (previewTranslation.isNotBlank()) {
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Text(
+                                            text = previewTranslation,
+                                            style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
+                                            color = tokens.textMuted,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if (filteredSurahs.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -909,9 +1074,109 @@ fun QuranScreen(
                     }
                 } else {
                     LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("quran_surah_list"),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        if (filterTab == QuranFilterTab.ALL && searchQuery.isBlank() && resumeSurah != null && lastPlayedBookmark != null) {
+                            item(key = "resume_card") {
+                                val isResumeActivePlaying = recitationState.currentSurahNumber == resumeSurah.number &&
+                                    recitationState.currentAyahInSurah == lastPlayedBookmark.ayahInSurah &&
+                                    recitationState.isPlaying
+                                SabrZenCard(
+                                    highlighted = true,
+                                    accentBorder = true,
+                                    onClick = {
+                                        pendingJumpAyah = lastPlayedBookmark.ayahInSurah
+                                        selectedSurahNumber = resumeSurah.number
+                                    },
+                                    cornerRadius = 16.dp,
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                                    modifier = Modifier.testTag("quran_resume_card")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(6.dp)
+                                                        .clip(CircleShape)
+                                                        .background(tokens.signalRed)
+                                                )
+                                                Text(
+                                                    text = "RESUME // LAST PLAYED",
+                                                    style = SabrZenTypography.dotLabel.copy(fontSize = 9.sp),
+                                                    color = tokens.signalRed
+                                                )
+                                            }
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Text(
+                                                    text = resumeSurah.englishName,
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    color = MaterialTheme.colorScheme.onBackground,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = resumeSurah.name,
+                                                    style = MaterialTheme.typography.titleSmall.copy(
+                                                        fontFamily = AmiriFontFamily,
+                                                        fontSize = 18.sp
+                                                    ),
+                                                    color = tokens.textMuted
+                                                )
+                                            }
+                                            Text(
+                                                text = "AYAH ${lastPlayedBookmark.ayahInSurah} OF ${resumeSurah.numberOfAyahs}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = tokens.textMuted
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Box(
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .clip(CircleShape)
+                                                .clickable {
+                                                    if (isResumeActivePlaying) onTogglePlayPause()
+                                                    else onResumeLastPlayed()
+                                                }
+                                                .testTag("quran_resume_play_button"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(40.dp)
+                                                    .clip(CircleShape)
+                                                    .background(tokens.signalRed),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (isResumeActivePlaying) SabrZenIcons.Pause else SabrZenIcons.Play,
+                                                    contentDescription = if (isResumeActivePlaying) "Pause recitation" else "Resume recitation",
+                                                    tint = MaterialTheme.colorScheme.onSecondary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         items(filteredSurahs, key = { it.number }) { surah ->
                             val isActiveSurah = recitationState.currentSurahNumber == surah.number
                             val dlState = downloadStates[surah.number]
@@ -968,7 +1233,10 @@ fun QuranScreen(
                                                 )
                                                 Text(
                                                     text = surah.name,
-                                                    style = MaterialTheme.typography.titleSmall,
+                                                    style = MaterialTheme.typography.titleSmall.copy(
+                                                        fontFamily = AmiriFontFamily,
+                                                        fontSize = 18.sp
+                                                    ),
                                                     color = tokens.textMuted
                                                 )
                                             }

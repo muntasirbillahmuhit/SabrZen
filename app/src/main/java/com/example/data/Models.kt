@@ -439,6 +439,23 @@ enum class LocationSource {
     MANUAL
 }
 
+data class PrayerDayEntry(
+    val dateKey: String,
+    val dayOfMonth: Int,
+    val monthShort: String,
+    val completedCount: Int,
+    val isToday: Boolean = false
+)
+
+data class PrayerHistorySummary(
+    val days: List<PrayerDayEntry> = emptyList(),
+    val perfectDays: Int = 0,
+    val totalCompleted: Int = 0,
+    val completionRatePercent: Int = 0,
+    val longestStreak: Int = 0,
+    val currentStreak: Int = 0
+)
+
 data class UserSettings(
     val userName: String = "Traveler",
     val location: String = "",
@@ -450,7 +467,7 @@ data class UserSettings(
     val calculationMethod: String = "Muslim World League",
     val madhab: String = "Hanafi",
     val highLatitudeRule: HighLatitudeRule = HighLatitudeRule.SEVENTH_OF_NIGHT,
-    val fontSize: Int = 22,
+    val fontSize: Int = 26,
     val themeMode: ThemeMode = ThemeMode.DARK,
     val quranScript: QuranScriptStyle = QuranScriptStyle.UTHMANI,
     val translationLanguage: String = TranslationCatalog.displayLabel(TranslationCatalog.resolveSingle(null)),

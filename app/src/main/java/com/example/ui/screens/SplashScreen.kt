@@ -2,10 +2,6 @@ package com.example.ui.screens
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -30,33 +26,26 @@ import com.example.ui.designsystem.DotMatrixProgressBar
 import com.example.ui.designsystem.SabrZenLogoMark
 import com.example.ui.theme.SabrZenColors
 import com.example.ui.theme.SabrZenTypography
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun SplashScreen(
     onFinished: () -> Unit
 ) {
     val latestOnFinished by rememberUpdatedState(onFinished)
-    val scale = remember { Animatable(0.84f) }
+    val scale = remember { Animatable(0.92f) }
     val alpha = remember { Animatable(0f) }
     val progress = remember { Animatable(0f) }
 
-    val pulseTransition = rememberInfiniteTransition(label = "splashPulse")
-    val pulseAlpha by pulseTransition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(700),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulseAlpha"
-    )
-
     LaunchedEffect(Unit) {
-        alpha.animateTo(1f, animationSpec = tween(420, easing = FastOutSlowInEasing))
-        scale.animateTo(1f, animationSpec = tween(520, easing = FastOutSlowInEasing))
-        progress.animateTo(1f, animationSpec = tween(850, easing = FastOutSlowInEasing))
-        delay(180L)
+        coroutineScope {
+            launch { alpha.animateTo(1f, animationSpec = tween(180, easing = FastOutSlowInEasing)) }
+            launch { scale.animateTo(1f, animationSpec = tween(240, easing = FastOutSlowInEasing)) }
+            launch { progress.animateTo(1f, animationSpec = tween(360, easing = FastOutSlowInEasing)) }
+        }
+        delay(40L)
         latestOnFinished()
     }
 
@@ -79,7 +68,7 @@ fun SplashScreen(
             SabrZenLogoMark(
                 modifier = Modifier.size(104.dp),
                 lineColor = SabrZenColors.OffWhite,
-                accentColor = SabrZenColors.SignalRed.copy(alpha = pulseAlpha),
+                accentColor = SabrZenColors.SignalRed,
                 strokeWidthDp = 2.2f
             )
             Spacer(modifier = Modifier.height(28.dp))
@@ -100,7 +89,7 @@ fun SplashScreen(
                     modifier = Modifier
                         .size(6.dp)
                         .clip(CircleShape)
-                        .background(SabrZenColors.SignalRed.copy(alpha = pulseAlpha))
+                        .background(SabrZenColors.SignalRed)
                 )
                 Text(
                     text = "FIND PEACE. LIVE ISLAM.",

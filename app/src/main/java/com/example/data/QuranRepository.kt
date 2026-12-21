@@ -1,12 +1,13 @@
 package com.example.data
 
 import android.content.Context
-import com.google.gson.annotations.SerializedName
+import com.google.gson.stream.JsonReader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import retrofit2.http.GET
 import retrofit2.http.Path
+import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.util.concurrent.ConcurrentHashMap
 
@@ -30,34 +31,13 @@ private data class AlQuranAyahDto(
     val text: String = ""
 )
 
-private data class BundledQuranPayload(
-    @SerializedName("surahs") val surahs: List<BundledSurahDto> = emptyList()
-)
-
-private data class BundledSurahDto(
-    @SerializedName("n") val n: Int,
-    @SerializedName("ar") val ar: String,
-    @SerializedName("en") val en: String,
-    @SerializedName("tr") val tr: String,
-    @SerializedName("rev") val rev: String,
-    @SerializedName("cnt") val cnt: Int,
-    @SerializedName("ayahs") val ayahs: List<BundledAyahDto>
-)
-
-private data class BundledAyahDto(
-    @SerializedName("g") val g: Int,
-    @SerializedName("i") val i: Int,
-    @SerializedName("j") val j: Int,
-    @SerializedName("a") val a: String,
-    @SerializedName("bn") val bn: String,
-    @SerializedName("en") val en: String
-)
-
 class QuranRepository(context: Context) {
     private val appContext = context.applicationContext ?: context
     private val translitCache = ConcurrentHashMap<Int, Map<Int, String>>()
 
     companion object {
+        private const val ASSET_BUFFER_BYTES = 32 * 1024
+
         @Volatile
         private var cachedFullSurahs: List<Surah>? = null
         private val cacheLock = Any()
@@ -75,32 +55,9 @@ class QuranRepository(context: Context) {
             val sampleBySurah = IslamicData.sampleSurahs.associateBy { it.number }
             val loaded = runCatching {
                 appContext.assets.open("quran_full.json").use { raw ->
-                    InputStreamReader(raw, Charsets.UTF_8).use { reader ->
-                        val payload: BundledQuranPayload? =
-                            NetworkClient.gson.fromJson(reader, BundledQuranPayload::class.java)
-                        payload?.surahs.orEmpty().map { dto ->
-                            val curatedAyahs = sampleBySurah[dto.n]?.ayahs?.associateBy { it.numberInSurah }.orEmpty()
-                            Surah(
-                                number = dto.n,
-                                name = dto.ar,
-                                englishName = dto.en,
-                                englishNameTranslation = dto.tr,
-                                numberOfAyahs = dto.cnt,
-                                revelationType = dto.rev,
-                                ayahs = dto.ayahs.map { a ->
-                                    val curated = curatedAyahs[a.i]
-                                    Ayah(
-                                        number = a.g,
-                                        text = a.a,
-                                        numberInSurah = a.i,
-                                        juz = a.j,
-                                        translation = a.en,
-                                        transliteration = curated?.transliteration,
-                                        tafsir = curated?.tafsir,
-                                        bengaliTranslation = a.bn
-                                    )
-                                }
-                            )
+                    BufferedReader(InputStreamReader(raw, Charsets.UTF_8), ASSET_BUFFER_BYTES).use { buffered ->
+                        JsonReader(buffered).use { reader ->
+                            parseFullQuran(reader, sampleBySurah)
                         }
                     }
                 }
@@ -112,6 +69,132 @@ class QuranRepository(context: Context) {
             }
             return IslamicData.sampleSurahs
         }
+    }
+
+    private fun parseFullQuran(
+        reader: JsonReader,
+        sampleBySurah: Map<Int, Surah>
+    ): List<Surah> {
+        val surahs = ArrayList<Surah>(114)
+        reader.beginObject()
+        while (reader.hasNext()) {
+            when (reader.nextName()) {
+                "surahs" -> {
+                    reader.beginArray()
+                    while (reader.hasNext()) {
+                        surahs.add(parseSurah(reader, sampleBySurah))
+                    }
+                    reader.endArray()
+                }
+                else -> reader.skipValue()
+            }
+        }
+        reader.endObject()
+        return surahs
+    }
+
+    private fun parseSurah(
+        reader: JsonReader,
+        sampleBySurah: Map<Int, Surah>
+    ): Surah {
+        var number = 0
+        var arabicName = ""
+        var englishName = ""
+        var englishTranslation = ""
+        var revelationType = ""
+        var ayahCount = 0
+        val ayahs = ArrayList<Ayah>()
+        var curatedByAyah: Map<Int, Ayah>? = null
+
+        reader.beginObject()
+        while (reader.hasNext()) {
+            when (reader.nextName()) {
+                "n" -> {
+                    number = reader.nextInt()
+                    curatedByAyah = sampleBySurah[number]?.ayahs?.associateBy { it.numberInSurah }
+                }
+                "ar" -> arabicName = reader.nextString()
+                "en" -> englishName = reader.nextString()
+                "tr" -> englishTranslation = reader.nextString()
+                "rev" -> revelationType = reader.nextString()
+                "cnt" -> {
+                    ayahCount = reader.nextInt()
+                    if (ayahCount > 0) ayahs.ensureCapacity(ayahCount)
+                }
+                "ayahs" -> {
+                    reader.beginArray()
+                    while (reader.hasNext()) {
+                        ayahs.add(parseAyah(reader, curatedByAyah))
+                    }
+                    reader.endArray()
+                }
+                else -> reader.skipValue()
+            }
+        }
+        reader.endObject()
+
+        // If "n" appeared after "ayahs" in JSON order, backfill curated metadata cleanly.
+        if (number > 0 && curatedByAyah == null) {
+            val fallbackCurated = sampleBySurah[number]?.ayahs?.associateBy { it.numberInSurah }
+            if (!fallbackCurated.isNullOrEmpty()) {
+                for (idx in ayahs.indices) {
+                    val a = ayahs[idx]
+                    val curated = fallbackCurated[a.numberInSurah] ?: continue
+                    ayahs[idx] = a.copy(
+                        transliteration = curated.transliteration,
+                        tafsir = curated.tafsir
+                    )
+                }
+            }
+        }
+
+        return Surah(
+            number = number,
+            name = arabicName,
+            englishName = englishName,
+            englishNameTranslation = englishTranslation,
+            numberOfAyahs = ayahCount,
+            revelationType = revelationType,
+            ayahs = ayahs
+        )
+    }
+
+    private fun parseAyah(
+        reader: JsonReader,
+        curatedByAyah: Map<Int, Ayah>?
+    ): Ayah {
+        var globalNum = 0
+        var numberInSurah = 0
+        var juz = 0
+        var arabicText = ""
+        var bengaliText = ""
+        var englishText = ""
+
+        reader.beginObject()
+        while (reader.hasNext()) {
+            when (reader.nextName()) {
+                "g" -> globalNum = reader.nextInt()
+                "i" -> numberInSurah = reader.nextInt()
+                "j" -> juz = reader.nextInt()
+                "a" -> arabicText = reader.nextString()
+                "bn" -> bengaliText = reader.nextString()
+                "en" -> englishText = reader.nextString()
+                else -> reader.skipValue()
+            }
+        }
+        reader.endObject()
+
+        val curated = curatedByAyah?.get(numberInSurah)
+        return Ayah(
+            number = globalNum,
+            text = arabicText,
+            numberInSurah = numberInSurah,
+            juz = juz,
+            translation = englishText,
+            transliteration = curated?.transliteration,
+            tafsir = curated?.tafsir,
+            bengaliTranslation = bengaliText
+        )
     }
 
     suspend fun loadAllSurahs(): List<Surah> {

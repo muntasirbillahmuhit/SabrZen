@@ -123,48 +123,84 @@ object LocationHelper {
             }
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val providers = buildProviderPriority(locationManager, hasFine)
-            if (providers.isNotEmpty()) {
-                fun requestProvider(index: Int) {
-                    if (delivered.get()) return
-                    if (index >= providers.size) {
-                        deliver(lastKnown)
-                        return
-                    }
-                    val provider = providers[index]
-                    val cancellationSignal = CancellationSignal()
-                    val timeoutMs = if (index == 0) PRIMARY_FIX_TIMEOUT_MS else FALLBACK_FIX_TIMEOUT_MS
-                    val timeoutRunnable = Runnable {
-                        runCatching { cancellationSignal.cancel() }
-                        requestProvider(index + 1)
-                    }
-                    activeTimeout.getAndSet(timeoutRunnable)?.let { mainHandler.removeCallbacks(it) }
-                    mainHandler.postDelayed(timeoutRunnable, timeoutMs)
-
-                    try {
-                        locationManager.getCurrentLocation(provider, cancellationSignal, ioExecutor) { loc ->
-                            if (delivered.get()) return@getCurrentLocation
-                            if (loc != null) {
-                                val chosen = if (lastKnown != null && isBetterLocation(lastKnown, loc)) {
-                                    lastKnown
-                                } else {
-                                    loc
-                                }
-                                deliver(chosen)
-                            } else {
-                                mainHandler.removeCallbacks(timeoutRunnable)
-                                requestProvider(index + 1)
-                            }
-                        }
-                    } catch (_: Exception) {
-                        mainHandler.removeCallbacks(timeoutRunnable)
-                        requestProvider(index + 1)
-                    }
+        val providers = buildProviderPriority(locationManager, hasFine)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && providers.isNotEmpty()) {
+            fun requestProvider(index: Int) {
+                if (delivered.get()) return
+                if (index >= providers.size) {
+                    deliver(lastKnown)
+                    return
                 }
-                requestProvider(0)
-                return
+                val provider = providers[index]
+                val cancellationSignal = CancellationSignal()
+                val timeoutMs = if (index == 0) PRIMARY_FIX_TIMEOUT_MS else FALLBACK_FIX_TIMEOUT_MS
+                val timeoutRunnable = Runnable {
+                    runCatching { cancellationSignal.cancel() }
+                    requestProvider(index + 1)
+                }
+                activeTimeout.getAndSet(timeoutRunnable)?.let { mainHandler.removeCallbacks(it) }
+                mainHandler.postDelayed(timeoutRunnable, timeoutMs)
+
+                try {
+                    locationManager.getCurrentLocation(provider, cancellationSignal, ioExecutor) { loc ->
+                        if (delivered.get()) return@getCurrentLocation
+                        if (loc != null) {
+                            val chosen = if (lastKnown != null && isBetterLocation(lastKnown, loc)) {
+                                lastKnown
+                            } else {
+                                loc
+                            }
+                            deliver(chosen)
+                        } else {
+                            mainHandler.removeCallbacks(timeoutRunnable)
+                            requestProvider(index + 1)
+                        }
+                    }
+                } catch (_: Exception) {
+                    mainHandler.removeCallbacks(timeoutRunnable)
+                    requestProvider(index + 1)
+                }
             }
+            requestProvider(0)
+            return
+        }
+
+        if (lastKnown != null && System.currentTimeMillis() - lastKnown.time <= TWO_MINUTES_MS) {
+            deliver(lastKnown)
+            return
+        }
+
+        val legacyProvider = providers.firstOrNull()
+        if (legacyProvider != null) {
+            val singleListenerRef = AtomicReference<LocationListener?>(null)
+            val timeoutRunnable = Runnable {
+                singleListenerRef.getAndSet(null)?.let { listener ->
+                    runCatching { locationManager.removeUpdates(listener) }
+                }
+                deliver(lastKnown)
+            }
+            val singleListener = LocationListener { loc ->
+                singleListenerRef.getAndSet(null)?.let { listener ->
+                    runCatching { locationManager.removeUpdates(listener) }
+                }
+                val chosen = if (lastKnown != null && isBetterLocation(lastKnown, loc)) {
+                    lastKnown
+                } else {
+                    loc
+                }
+                deliver(chosen)
+            }
+            singleListenerRef.set(singleListener)
+            activeTimeout.getAndSet(timeoutRunnable)?.let { mainHandler.removeCallbacks(it) }
+            mainHandler.postDelayed(timeoutRunnable, PRIMARY_FIX_TIMEOUT_MS)
+            val started = runCatching {
+                @Suppress("DEPRECATION")
+                locationManager.requestSingleUpdate(legacyProvider, singleListener, Looper.getMainLooper())
+                true
+            }.getOrDefault(false)
+            if (started) return
+            mainHandler.removeCallbacks(timeoutRunnable)
+            singleListenerRef.set(null)
         }
 
         deliver(lastKnown)

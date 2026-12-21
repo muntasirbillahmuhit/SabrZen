@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.drawText
@@ -53,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.R
 import com.example.data.SabrZenUiState
 import com.example.data.CompassMath
 import com.example.data.LocationHelper
@@ -73,7 +75,8 @@ private val CARDINAL_LABEL_ANGLES = listOf("N" to 0f, "E" to 90f, "S" to 180f, "
 
 @Composable
 fun QiblaScreen(
-    uiState: SabrZenUiState
+    uiState: SabrZenUiState,
+    onRequestLocation: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -330,6 +333,7 @@ fun QiblaScreen(
         sensorAccuracy <= SensorManager.SENSOR_STATUS_ACCURACY_LOW
 
     val statusText = when {
+        uiState.isLocating && !hasCoordinates -> stringResource(R.string.location_finding_status)
         !hasCoordinates -> "LOCATION UNAVAILABLE"
         isAtKaaba -> "AT MASJID AL-HARAM"
         !hasSensor -> "COMPASS UNAVAILABLE"
@@ -342,6 +346,7 @@ fun QiblaScreen(
 
     val statusDotColor = when {
         isAligned -> tokens.signalRed
+        uiState.isLocating && !hasCoordinates -> tokens.signalRed
         !hasCoordinates || !hasSensor || !hasSensorReading -> tokens.textMuted
         else -> MaterialTheme.colorScheme.onBackground
     }
@@ -365,6 +370,7 @@ fun QiblaScreen(
     }
 
     val unavailableMessage = when {
+        !hasCoordinates && uiState.locationError != null -> uiState.locationError
         !hasSensor && !hasCoordinates -> "Compass and location are unavailable on this device."
         !hasSensor -> "This device does not support a live compass. Face $qiblaText."
         !hasCoordinates -> "Location is needed to find the Qibla direction."
@@ -400,6 +406,8 @@ fun QiblaScreen(
                         dialSize = dialSize,
                         animatedDialRotation = animatedDialRotation,
                         animatedNeedleRotation = animatedNeedleRotation,
+                        relativeDelta = relativeDelta,
+                        showTurnArc = hasCoordinates && hasSensor && hasSensorReading && !isAtKaaba,
                         showNeedle = hasCoordinates && !isAtKaaba,
                         showLevelBubble = hasSensor && hasSensorReading,
                         tiltX = tiltX,
@@ -427,6 +435,9 @@ fun QiblaScreen(
                         )
                         QiblaFooterNotice(
                             unavailableMessage = unavailableMessage,
+                            showEnableLocation = !hasCoordinates,
+                            isLocating = uiState.isLocating,
+                            onRequestLocation = onRequestLocation,
                             needsCalibration = needsCalibration,
                             onOpenCalibration = { showCalibrationDialog = true }
                         )
@@ -461,6 +472,8 @@ fun QiblaScreen(
                             dialSize = dialSize,
                             animatedDialRotation = animatedDialRotation,
                             animatedNeedleRotation = animatedNeedleRotation,
+                            relativeDelta = relativeDelta,
+                            showTurnArc = hasCoordinates && hasSensor && hasSensorReading && !isAtKaaba,
                             showNeedle = hasCoordinates && !isAtKaaba,
                             showLevelBubble = hasSensor && hasSensorReading,
                             tiltX = tiltX,
@@ -479,6 +492,9 @@ fun QiblaScreen(
 
                         QiblaFooterNotice(
                             unavailableMessage = unavailableMessage,
+                            showEnableLocation = !hasCoordinates,
+                            isLocating = uiState.isLocating,
+                            onRequestLocation = onRequestLocation,
                             needsCalibration = needsCalibration,
                             onOpenCalibration = { showCalibrationDialog = true }
                         )
@@ -634,6 +650,9 @@ private fun QiblaEssentialReadout(
 @Composable
 private fun QiblaFooterNotice(
     unavailableMessage: String?,
+    showEnableLocation: Boolean,
+    isLocating: Boolean,
+    onRequestLocation: () -> Unit,
     needsCalibration: Boolean,
     onOpenCalibration: () -> Unit
 ) {
@@ -656,6 +675,42 @@ private fun QiblaFooterNotice(
                     .padding(horizontal = 8.dp)
                     .testTag("qibla_unavailable_message")
             )
+        }
+
+        AnimatedVisibility(
+            visible = showEnableLocation,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(140))
+        ) {
+            Box(
+                modifier = Modifier
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .border(
+                        1.dp,
+                        if (isLocating) tokens.borderStrong else tokens.signalRed.copy(alpha = 0.65f),
+                        RoundedCornerShape(999.dp)
+                    )
+                    .background(
+                        if (isLocating) MaterialTheme.colorScheme.surfaceVariant
+                        else tokens.signalRedContainer.copy(alpha = 0.45f)
+                    )
+                    .clickable(enabled = !isLocating, onClick = onRequestLocation)
+                    .padding(horizontal = 20.dp, vertical = 12.dp)
+                    .testTag("qibla_enable_location_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (isLocating) {
+                        stringResource(R.string.location_finding_status)
+                    } else {
+                        stringResource(R.string.location_enable_button)
+                    },
+                    style = SabrZenTypography.dotLabel.copy(fontSize = 10.sp),
+                    color = if (isLocating) tokens.textMuted else tokens.signalRed,
+                    maxLines = 1
+                )
+            }
         }
 
         AnimatedVisibility(
@@ -701,6 +756,8 @@ private fun QiblaCompassDial(
     dialSize: Dp,
     animatedDialRotation: Float,
     animatedNeedleRotation: Float,
+    relativeDelta: Float,
+    showTurnArc: Boolean,
     showNeedle: Boolean,
     showLevelBubble: Boolean,
     tiltX: Float,
@@ -781,6 +838,18 @@ private fun QiblaCompassDial(
                 center = center,
                 style = Stroke(1.dp.toPx())
             )
+
+            if (showTurnArc && !isAligned && abs(relativeDelta) > 2f) {
+                drawArc(
+                    color = red.copy(alpha = 0.48f),
+                    startAngle = -90f,
+                    sweepAngle = relativeDelta.coerceIn(-180f, 180f),
+                    useCenter = false,
+                    topLeft = Offset(center.x - radius, center.y - radius),
+                    size = Size(radius * 2f, radius * 2f),
+                    style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round)
+                )
+            }
 
             // Fixed 12 o'clock reference marker
             drawLine(

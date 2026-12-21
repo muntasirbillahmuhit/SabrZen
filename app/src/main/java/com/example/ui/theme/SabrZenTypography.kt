@@ -5,8 +5,15 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.QuranScriptStyle
+
+val AmiriFontFamily = FontFamily(
+    Font(R.font.amiri, FontWeight.Normal),
+    Font(R.font.amiri, FontWeight.Bold)
+)
 
 val SpaceGroteskFontFamily = FontFamily(
     Font(R.font.space_grotesk, FontWeight.Normal),
@@ -34,6 +41,26 @@ val DotMatrixFontFamily = FontFamily(
 )
 
 object SabrZenTypography {
+    fun arabicAyahStyle(
+        fontSizeSp: Int,
+        scriptStyle: QuranScriptStyle = QuranScriptStyle.UTHMANI
+    ): TextStyle {
+        val clamped = fontSizeSp.coerceIn(18, 40)
+        val lineMultiplier = when (scriptStyle) {
+            QuranScriptStyle.INDOPAK -> 1.92f
+            QuranScriptStyle.SIMPLE -> 1.66f
+            QuranScriptStyle.UTHMANI -> 1.80f
+        }
+        return TextStyle(
+            fontFamily = AmiriFontFamily,
+            fontWeight = FontWeight.Normal,
+            fontSize = clamped.sp,
+            lineHeight = (clamped * lineMultiplier).sp,
+            letterSpacing = 0.sp,
+            textDirection = TextDirection.Rtl
+        )
+    }
+
     val dotClockLarge = TextStyle(
         fontFamily = DotMatrixFontFamily,
         fontWeight = FontWeight.Normal,

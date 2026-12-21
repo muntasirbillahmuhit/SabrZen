@@ -37,6 +37,8 @@ import com.example.data.AsmaName
 import com.example.data.SabrZenUiState
 import com.example.data.IslamicData
 import com.example.data.PrayerCalculator
+import com.example.data.PrayerDayEntry
+import com.example.data.PrayerHistorySummary
 import com.example.ui.designsystem.*
 import com.example.ui.theme.SabrZenThemeTokens
 import com.example.ui.theme.SabrZenTypography
@@ -692,6 +694,232 @@ fun PrayerTrackerView(
                 }
             }
         }
+
+        if (uiState.prayerHistory.days.isNotEmpty()) {
+            PrayerThirtyDayCalendarCard(history = uiState.prayerHistory)
+        }
+    }
+}
+
+@Composable
+private fun PrayerThirtyDayCalendarCard(
+    history: PrayerHistorySummary
+) {
+    val tokens = SabrZenThemeTokens.colors
+    var selectedDateKey by remember(history.days) {
+        mutableStateOf(history.days.lastOrNull()?.dateKey)
+    }
+    val selectedDay: PrayerDayEntry? = remember(history.days, selectedDateKey) {
+        history.days.firstOrNull { it.dateKey == selectedDateKey } ?: history.days.lastOrNull()
+    }
+    val rows = remember(history.days) { history.days.chunked(6) }
+
+    SabrZenCard(
+        cornerRadius = 18.dp,
+        contentPadding = PaddingValues(16.dp),
+        modifier = Modifier.testTag("tracker_30_day_calendar")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "30-DAY STREAK // STATS",
+                style = SabrZenTypography.dotLabel,
+                color = tokens.textMuted
+            )
+            Text(
+                text = "${history.completionRatePercent}%",
+                style = SabrZenTypography.monoTabular.copy(fontWeight = FontWeight.Bold),
+                color = if (history.completionRatePercent >= 80) tokens.signalRed else MaterialTheme.colorScheme.onBackground
+            )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            TrackerStatCell(
+                label = "5/5 DAYS",
+                value = "${history.perfectDays}",
+                accent = history.perfectDays > 0,
+                modifier = Modifier.weight(1f)
+            )
+            TrackerStatCell(
+                label = "LOGGED",
+                value = "${history.totalCompleted}/150",
+                accent = false,
+                modifier = Modifier.weight(1f)
+            )
+            TrackerStatCell(
+                label = "BEST RUN",
+                value = "${history.longestStreak}D",
+                accent = history.longestStreak >= 3,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+        DotMatrixDivider()
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            rows.forEach { week ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    week.forEach { day ->
+                        val isSelected = selectedDay?.dateKey == day.dateKey
+                        val cellColor = when {
+                            day.completedCount >= 5 -> tokens.signalRed
+                            day.completedCount >= 3 -> MaterialTheme.colorScheme.onBackground.copy(alpha = 0.55f)
+                            day.completedCount >= 1 -> MaterialTheme.colorScheme.onBackground.copy(alpha = 0.22f)
+                            else -> MaterialTheme.colorScheme.surfaceVariant
+                        }
+                        val borderColor = when {
+                            isSelected -> MaterialTheme.colorScheme.onBackground
+                            day.isToday -> tokens.signalRed
+                            else -> tokens.borderSubtle
+                        }
+                        val labelColor = when {
+                            day.completedCount >= 5 -> MaterialTheme.colorScheme.onSecondary
+                            day.completedCount >= 3 -> MaterialTheme.colorScheme.background
+                            else -> MaterialTheme.colorScheme.onSurface
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(cellColor)
+                                .border(
+                                    width = if (isSelected || day.isToday) 1.5.dp else 1.dp,
+                                    color = borderColor,
+                                    shape = RoundedCornerShape(8.dp)
+                                )
+                                .clickable { selectedDateKey = day.dateKey }
+                                .testTag("tracker_day_${day.dateKey}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(1.dp)
+                            ) {
+                                Text(
+                                    text = day.dayOfMonth.toString(),
+                                    style = SabrZenTypography.monoTabular.copy(
+                                        fontSize = 11.sp,
+                                        fontWeight = if (day.isToday || day.completedCount == 5) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    color = labelColor
+                                )
+                                Text(
+                                    text = "${day.completedCount}/5",
+                                    style = SabrZenTypography.monoTabular.copy(fontSize = 8.sp),
+                                    color = labelColor.copy(alpha = if (day.completedCount == 0) 0.55f else 0.9f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = selectedDay?.let {
+                    val tag = if (it.isToday) "TODAY • " else ""
+                    "$tag${it.monthShort} ${it.dayOfMonth} // ${it.completedCount}/5 PRAYED"
+                }.orEmpty(),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (selectedDay?.completedCount == 5) tokens.signalRed else tokens.textMuted,
+                modifier = Modifier.testTag("tracker_selected_day_label")
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "0",
+                    style = SabrZenTypography.monoTabular.copy(fontSize = 9.sp),
+                    color = tokens.textMuted
+                )
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .border(0.5.dp, tokens.borderSubtle, RoundedCornerShape(2.dp))
+                )
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(MaterialTheme.colorScheme.onBackground.copy(alpha = 0.22f))
+                )
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(MaterialTheme.colorScheme.onBackground.copy(alpha = 0.55f))
+                )
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(tokens.signalRed)
+                )
+                Text(
+                    text = "5",
+                    style = SabrZenTypography.monoTabular.copy(fontSize = 9.sp),
+                    color = tokens.textMuted
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrackerStatCell(
+    label: String,
+    value: String,
+    accent: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val tokens = SabrZenThemeTokens.colors
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .border(1.dp, if (accent) tokens.signalRed.copy(alpha = 0.45f) else tokens.borderSubtle, RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = value,
+            style = SabrZenTypography.monoTabular.copy(
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold
+            ),
+            color = if (accent) tokens.signalRed else MaterialTheme.colorScheme.onBackground
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+            color = tokens.textMuted,
+            maxLines = 1
+        )
     }
 }
 

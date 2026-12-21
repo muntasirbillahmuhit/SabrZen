@@ -54,8 +54,10 @@ class QuranAudioDownloader(
         activeReciterId = reciterId
         refreshJob?.cancel()
         refreshJob = scope.launch(Dispatchers.IO) {
-            val next = mutableMapOf<Int, SurahDownloadState>()
+            val next = HashMap<Int, SurahDownloadState>(surahs.size)
             val existing = _downloadStates.value
+            val reciterRoot = File(appContext.filesDir, "quran_audio/$reciterId")
+            val hasReciterRoot = reciterRoot.exists() && reciterRoot.isDirectory
             for (surah in surahs) {
                 ensureActive()
                 val activeJob = activeJobs[jobKey(reciterId, surah.number)]
@@ -64,12 +66,18 @@ class QuranAudioDownloader(
                     next[surah.number] = existingState
                     continue
                 }
-                val dir = File(appContext.filesDir, "quran_audio/$reciterId/${surah.number}")
-                val count = if (dir.exists()) {
-                    surah.ayahs.count { ayah ->
-                        val f = File(dir, "${ayah.numberInSurah}.mp3")
-                        f.exists() && f.length() > MIN_AUDIO_BYTES
-                    }
+                val count = if (hasReciterRoot) {
+                    val dir = File(reciterRoot, surah.number.toString())
+                    val files = dir.listFiles()
+                    if (files != null && files.isNotEmpty()) {
+                        val validNames = HashSet<String>(files.size)
+                        for (file in files) {
+                            if (file.length() > MIN_AUDIO_BYTES) {
+                                validNames.add(file.name)
+                            }
+                        }
+                        surah.ayahs.count { "${it.numberInSurah}.mp3" in validNames }
+                    } else 0
                 } else 0
                 val status = when {
                     surah.ayahs.isNotEmpty() && count == surah.ayahs.size -> SurahDownloadStatus.DOWNLOADED

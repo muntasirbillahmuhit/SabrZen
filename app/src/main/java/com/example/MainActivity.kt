@@ -32,6 +32,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.audio.QuranAudioService
+import com.example.data.LocationHelper
 import com.example.data.SabrZenUiState
 import com.example.data.SabrZenViewModel
 import com.example.data.Surah
@@ -152,6 +153,30 @@ private fun MainNavigationShell(
         contract = ActivityResultContracts.RequestPermission(),
         onResult = { }
     )
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+        onResult = { permissions ->
+            val granted = permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+                permissions[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+            if (granted) {
+                viewModel.requestLocationAndRefresh()
+            } else {
+                viewModel.onLocationPermissionDenied()
+            }
+        }
+    )
+    val requestDeviceLocation: () -> Unit = {
+        if (LocationHelper.hasLocationPermission(context)) {
+            viewModel.requestLocationAndRefresh()
+        } else {
+            locationPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
+        }
+    }
 
     LaunchedEffect(openPlayerSignal) {
         if (openPlayerSignal > lastHandledOpenPlayerSignal) {
@@ -255,7 +280,13 @@ private fun MainNavigationShell(
                                     pendingSettingsCategory = SettingsCategory.PRAYER_CALCULATION
                                     currentTab = "settings"
                                 },
-                                onRefreshPrayerTimes = { viewModel.refreshPrayerTimesAndLocation() },
+                                onRefreshPrayerTimes = {
+                                    if (!uiState.settings.hasCoordinates || !LocationHelper.hasLocationPermission(context)) {
+                                        requestDeviceLocation()
+                                    } else {
+                                        viewModel.refreshPrayerTimesAndLocation()
+                                    }
+                                },
                                 scheduleDayState = scheduleDayState,
                                 onSelectScheduleDayOffset = { viewModel.loadScheduleDay(it) },
                                 onRefreshScheduleDay = { viewModel.loadScheduleDay(it, forceRefresh = true) },
@@ -287,9 +318,14 @@ private fun MainNavigationShell(
                                 onCancelDownload = { viewModel.cancelSurahDownload(it) },
                                 onDeleteOfflineSurah = { viewModel.deleteOfflineSurah(it) },
                                 onOpenSurah = { viewModel.loadSurahTransliterationIfNeeded(it) },
-                                onOpenFullPlayer = { showFullPlayer = true }
+                                onOpenFullPlayer = { showFullPlayer = true },
+                                lastPlayedBookmark = uiState.lastPlayedBookmark,
+                                onResumeLastPlayed = { viewModel.resumeLastPlayed() }
                             )
-                            "qibla" -> QiblaScreen(uiState = uiState)
+                            "qibla" -> QiblaScreen(
+                                uiState = uiState,
+                                onRequestLocation = requestDeviceLocation
+                            )
                             "tools", "tracker", "duas", "tasbeeh", "names", "hadith", "calculator" -> {
                                 ToolsScreen(
                                     uiState = uiState,

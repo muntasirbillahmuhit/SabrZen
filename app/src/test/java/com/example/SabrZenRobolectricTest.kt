@@ -1054,4 +1054,228 @@ class SabrZenRobolectricTest {
             java.util.TimeZone.setDefault(originalTz)
         }
     }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h915dp-mdpi")
+    fun `resume last played card bookmarks view and arabic typography defaults work`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val prefsRepo = com.example.data.PreferencesRepository(app)
+        try {
+            prefsRepo.clearAllData()
+            prefsRepo.saveSettings(
+                com.example.data.UserSettings(
+                    onboardingCompleted = true
+                )
+            )
+            // Verify improved Arabic default font size & Amiri RTL helper clamping
+            assertEquals(26, com.example.data.UserSettings().fontSize)
+            assertEquals(26, prefsRepo.loadSettings().fontSize)
+            val clampedLow = com.example.ui.theme.SabrZenTypography.arabicAyahStyle(10, com.example.data.QuranScriptStyle.UTHMANI)
+            val clampedHigh = com.example.ui.theme.SabrZenTypography.arabicAyahStyle(60, com.example.data.QuranScriptStyle.INDOPAK)
+            assertEquals(18f, clampedLow.fontSize.value, 0.01f)
+            assertEquals(40f, clampedHigh.fontSize.value, 0.01f)
+            assertEquals(com.example.ui.theme.AmiriFontFamily, clampedLow.fontFamily)
+
+            // Seed a saved playback bookmark and two bookmarked ayahs
+            prefsRepo.savePlaybackBookmark(
+                surahNumber = 2,
+                ayahInSurah = 5,
+                reciterId = "ar.alafasy",
+                positionMs = 0L
+            )
+            prefsRepo.saveBookmarks(setOf("1:2", "2:255"))
+
+            val viewModel = SabrZenViewModel(app)
+            composeRule.setContent {
+                val state by viewModel.uiState.collectAsState()
+                SabrZenTheme(themeMode = state.settings.themeMode) {
+                    SabrZenAppRoot(
+                        viewModel = viewModel,
+                        uiState = state,
+                        skipSplashForTest = true
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            // Navigate to Quran tab -> Resume Last Played card appears
+            composeRule.onNodeWithTag("nav_quran").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("quran_resume_card").assertIsDisplayed()
+            composeRule.onNodeWithTag("quran_resume_play_button").assertIsDisplayed()
+
+            // Switch to SAVED tab -> dedicated Bookmarks list displays individual saved ayahs
+            composeRule.onNodeWithText("SAVED (2)").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("quran_bookmarks_list").assertIsDisplayed()
+            composeRule.onNodeWithTag("bookmark_item_1_2").assertIsDisplayed()
+            composeRule.onNodeWithTag("bookmark_item_2_255").assertIsDisplayed()
+
+            // Remove bookmark 1:2 -> list updates immediately to 1 saved ayah
+            composeRule.onNodeWithTag("bookmark_remove_1_2").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("bookmark_item_1_2").assertDoesNotExist()
+            composeRule.onNodeWithText("SAVED (1)").assertExists()
+
+            // Tap remaining bookmark 2:255 -> opens Surah 2 detail view
+            composeRule.onNodeWithTag("bookmark_item_2_255").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("surah_detail_screen").assertIsDisplayed()
+        } finally {
+            prefsRepo.clearAllData()
+        }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h915dp-mdpi")
+    fun `prayer tracker 30 day calendar persists counts and displays stats card`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val prefsRepo = com.example.data.PreferencesRepository(app)
+        try {
+            prefsRepo.clearAllData()
+            val todayChecked = mapOf(
+                "Fajr" to true,
+                "Dhuhr" to true,
+                "Asr" to true,
+                "Maghrib" to true,
+                "Isha" to true
+            )
+            prefsRepo.savePrayerTracker(todayChecked, streak = 1)
+            val summary = prefsRepo.loadPrayerHistorySummary(todayChecked)
+            assertEquals(30, summary.days.size)
+            assertEquals(5, summary.days.last().completedCount)
+            org.junit.Assert.assertTrue(summary.days.last().isToday)
+            assertEquals(1, summary.perfectDays)
+            assertEquals(5, summary.totalCompleted)
+            assertEquals(1, summary.longestStreak)
+            assertEquals(1, summary.currentStreak)
+
+            prefsRepo.saveSettings(com.example.data.UserSettings(onboardingCompleted = true))
+            val viewModel = SabrZenViewModel(app)
+            composeRule.setContent {
+                val state by viewModel.uiState.collectAsState()
+                SabrZenTheme(themeMode = state.settings.themeMode) {
+                    SabrZenAppRoot(
+                        viewModel = viewModel,
+                        uiState = state,
+                        skipSplashForTest = true
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("nav_tools").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("tools_hub_list").performScrollToKey("tracker")
+            composeRule.onNodeWithTag("hub_tool_tracker").performClick()
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("tracker_30_day_calendar").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithTag("tracker_selected_day_label").assertIsDisplayed()
+            composeRule.onNodeWithText("30-DAY STREAK // STATS").assertIsDisplayed()
+        } finally {
+            prefsRepo.clearAllData()
+        }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h915dp-mdpi")
+    fun `geolocation prayer times accuracy and minimalist qibla enable location flow work`() {
+        val originalTz = java.util.TimeZone.getDefault()
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val prefsRepo = com.example.data.PreferencesRepository(app)
+        try {
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Asia/Dhaka"))
+            prefsRepo.clearAllData()
+            prefsRepo.saveSettings(com.example.data.UserSettings(onboardingCompleted = true))
+
+            // Verify accurate Qibla great-circle bearing & Haversine distance
+            val dhakaBearing = com.example.data.PrayerCalculator.calculateQiblaDirection(23.8103, 90.4125)
+            val dhakaDist = com.example.data.PrayerCalculator.calculateDistanceToKaaba(23.8103, 90.4125)
+            org.junit.Assert.assertTrue("Dhaka Qibla bearing ~277° W: $dhakaBearing", dhakaBearing in 275.0..280.0)
+            org.junit.Assert.assertTrue("Dhaka distance ~5176 km: $dhakaDist", dhakaDist in 5100..5250)
+
+            val nyBearing = com.example.data.PrayerCalculator.calculateQiblaDirection(40.7128, -74.0060)
+            org.junit.Assert.assertTrue("New York Qibla bearing ~58.5° NE: $nyBearing", nyBearing in 57.0..60.0)
+
+            val kaabaDist = com.example.data.PrayerCalculator.calculateDistanceToKaaba(21.422487, 39.826206)
+            assertEquals(0, kaabaDist)
+
+            // Verify chronological astronomical prayer times order & Hanafi Asr later than Shafi'i
+            val shafiSettings = com.example.data.UserSettings(
+                location = "Dhaka, Bangladesh",
+                latitude = 23.8103,
+                longitude = 90.4125,
+                hasCoordinates = true,
+                timezone = "Asia/Dhaka",
+                calculationMethod = "Karachi",
+                madhab = "Shafi",
+                use24HourFormat = true
+            )
+            val hanafiSettings = shafiSettings.copy(madhab = "Hanafi")
+            val fixedDate = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("Asia/Dhaka")).apply {
+                set(2026, java.util.Calendar.JUNE, 15, 12, 0, 0)
+            }.time
+            val shafiTimes = com.example.data.PrayerCalculator.getPrayerTimes(shafiSettings, fixedDate)
+            val hanafiTimes = com.example.data.PrayerCalculator.getPrayerTimes(hanafiSettings, fixedDate)
+
+            val fajrSec = com.example.data.PrayerCalculator.parseTimeToSeconds(shafiTimes.fajr)!!
+            val sunriseSec = com.example.data.PrayerCalculator.parseTimeToSeconds(shafiTimes.sunrise)!!
+            val dhuhrSec = com.example.data.PrayerCalculator.parseTimeToSeconds(shafiTimes.dhuhr)!!
+            val asrShafiSec = com.example.data.PrayerCalculator.parseTimeToSeconds(shafiTimes.asr)!!
+            val asrHanafiSec = com.example.data.PrayerCalculator.parseTimeToSeconds(hanafiTimes.asr)!!
+            val maghribSec = com.example.data.PrayerCalculator.parseTimeToSeconds(shafiTimes.maghrib)!!
+            val ishaSec = com.example.data.PrayerCalculator.parseTimeToSeconds(shafiTimes.isha)!!
+            org.junit.Assert.assertTrue(fajrSec < sunriseSec && sunriseSec < dhuhrSec && dhuhrSec < asrShafiSec && asrShafiSec < maghribSec && maghribSec < ishaSec)
+            org.junit.Assert.assertTrue("Hanafi Asr must be later than Shafi'i Asr", asrHanafiSec > asrShafiSec)
+
+            // Verify UI shows minimal Enable Location cue when coordinates are missing, then hides it once GPS resolves
+            val viewModel = SabrZenViewModel(app)
+            composeRule.setContent {
+                val state by viewModel.uiState.collectAsState()
+                SabrZenTheme(themeMode = state.settings.themeMode) {
+                    SabrZenAppRoot(
+                        viewModel = viewModel,
+                        uiState = state,
+                        skipSplashForTest = true
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("home_refresh_prayers_button").assertExists()
+            composeRule.onNodeWithTag("home_prayer_location_hint").assertExists()
+
+            composeRule.onNodeWithTag("nav_qibla").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("qibla_enable_location_button").assertIsDisplayed()
+
+            // Simulate GPS fix arriving -> button hides and accurate Qibla direction/distance appear
+            composeRule.runOnIdle {
+                viewModel.applyGpsLocation(
+                    com.example.data.GeoLocationResult(
+                        latitude = 23.8103,
+                        longitude = 90.4125,
+                        altitudeMeters = 8.0,
+                        accuracyMeters = 12f,
+                        label = "Dhaka, Bangladesh",
+                        countryCode = "BD"
+                    )
+                )
+            }
+            composeRule.waitForIdle()
+            val expectedDhakaLabel = "${kotlin.math.round(dhakaBearing).toInt()}° ${com.example.data.PrayerCalculator.getCompassCardinal(dhakaBearing)}"
+            composeRule.onNodeWithTag("qibla_enable_location_button").assertDoesNotExist()
+            composeRule.onNodeWithText(expectedDhakaLabel).performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithTag("qibla_distance_value").performScrollTo().assertIsDisplayed()
+
+            // Back to Home -> location hint is gone now that accurate GPS coordinates are set
+            composeRule.onNodeWithTag("nav_home").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("home_prayer_location_hint").assertDoesNotExist()
+        } finally {
+            prefsRepo.clearAllData()
+            java.util.TimeZone.setDefault(originalTz)
+        }
+    }
 }
