@@ -476,6 +476,7 @@ data class UserSettings(
     val showTajweed: Boolean = true,
     val keepScreenOnReading: Boolean = true,
     val prayerAlertsEnabled: Boolean = true,
+    val enabledPrayerAlerts: Set<String> = setOf("Fajr", "Dhuhr", "Asr", "Maghrib", "Isha"),
     val adhanAlertStyle: String = "Chime & Vibrate",
     val dailyQuranReminder: Boolean = true,
     val dailyHadithReminder: Boolean = false,

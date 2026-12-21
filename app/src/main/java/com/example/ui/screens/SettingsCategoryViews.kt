@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,13 +20,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.BuildConfig
+import com.example.alerts.AdhanAlertStyle
+import com.example.alerts.PrayerAlarmScheduler
 import com.example.data.*
 import com.example.ui.designsystem.*
 import com.example.ui.theme.SabrZenThemeTokens
@@ -45,7 +57,7 @@ enum class SettingsCategory(
         id = "prayer_calculation",
         indexLabel = "02",
         title = "Prayer Calculation",
-        description = "Calculation method, madhab & high-latitude rule",
+        description = "Calculation method, madhab, exact alarms & Adhan styles",
         icon = SabrZenIcons.Clock
     ),
     QURAN(
@@ -271,6 +283,13 @@ internal fun PrayerCalculationCategoryContent(
                     color = tokens.textMuted
                 )
             }
+        }
+
+        item(key = "prayer_alerts_card") {
+            PrayerAlertsSettingsCard(
+                settings = settings,
+                onUpdateSettings = onUpdateSettings
+            )
         }
     }
 
@@ -822,7 +841,8 @@ private fun SettingsSwitchRow(
     title: String,
     subtitle: String? = null,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    switchTestTag: String? = null
 ) {
     val tokens = SabrZenThemeTokens.colors
     Row(
@@ -850,6 +870,7 @@ private fun SettingsSwitchRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
+            modifier = if (switchTestTag != null) Modifier.testTag(switchTestTag) else Modifier,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                 checkedTrackColor = tokens.signalRed,
@@ -857,6 +878,299 @@ private fun SettingsSwitchRow(
                 uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant
             )
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PrayerAlertsSettingsCard(
+    settings: UserSettings,
+    onUpdateSettings: (UserSettings) -> Unit
+) {
+    val tokens = SabrZenThemeTokens.colors
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var exactAlarmGranted by remember {
+        mutableStateOf(PrayerAlarmScheduler.canScheduleExactAlarms(context))
+    }
+    var notificationGranted by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var previewFeedback by remember { mutableStateOf<String?>(null) }
+    var pendingPreviewAfterPermission by remember { mutableStateOf(false) }
+
+    val selectedStyle = remember(settings.adhanAlertStyle) {
+        AdhanAlertStyle.fromStoredValue(settings.adhanAlertStyle)
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                exactAlarmGranted = PrayerAlarmScheduler.canScheduleExactAlarms(context)
+                notificationGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                    ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.POST_NOTIFICATIONS
+                    ) == PackageManager.PERMISSION_GRANTED
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        notificationGranted = granted
+        if (granted && pendingPreviewAfterPermission) {
+            pendingPreviewAfterPermission = false
+            val sent = PrayerAlarmScheduler.sendTestNotification(context, selectedStyle)
+            previewFeedback = if (sent) "Preview sent (${selectedStyle.label})"
+            else "Allow notifications to preview alerts"
+        } else if (!granted && pendingPreviewAfterPermission) {
+            pendingPreviewAfterPermission = false
+            previewFeedback = "Notification permission is required for alerts"
+        }
+    }
+
+    SabrZenCard(
+        cornerRadius = 16.dp,
+        contentPadding = PaddingValues(16.dp),
+        modifier = Modifier.testTag("prayer_alerts_card")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SectionMicroLabel("PRAYER ALARMS & ADHAN")
+            DotMatrixBadge(
+                text = if (settings.prayerAlertsEnabled) {
+                    if (exactAlarmGranted) "EXACT ON" else "FLEXIBLE"
+                } else "OFF",
+                accentRed = settings.prayerAlertsEnabled
+            )
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        SettingsSwitchRow(
+            title = "Exact Prayer Alarms",
+            subtitle = "Background reminders at each enabled prayer time, even when the app is closed.",
+            checked = settings.prayerAlertsEnabled,
+            switchTestTag = "prayer_alerts_toggle",
+            onCheckedChange = { enabled ->
+                previewFeedback = null
+                if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationGranted) {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+                onUpdateSettings(settings.copy(prayerAlertsEnabled = enabled))
+            }
+        )
+
+        if (settings.prayerAlertsEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !exactAlarmGranted) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(tokens.signalRedContainer)
+                    .border(1.dp, tokens.signalRed.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                    .clickable {
+                        runCatching {
+                            context.startActivity(PrayerAlarmScheduler.exactAlarmSettingsIntent(context))
+                        }
+                    }
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .testTag("exact_alarm_permission_button"),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = "ALLOW EXACT ALARMS",
+                            style = SabrZenTypography.dotLabel,
+                            color = tokens.signalRed
+                        )
+                        Text(
+                            text = "Turn on exact timing in device settings for on-the-minute alerts.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Icon(
+                        imageVector = SabrZenIcons.ChevronRight,
+                        contentDescription = "Open exact alarm permission",
+                        tint = tokens.signalRed,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+
+        if (settings.prayerAlertsEnabled && !notificationGranted) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "Notifications are currently off on this device. Allow notifications to receive prayer alerts.",
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.signalRed
+            )
+        }
+
+        if (settings.prayerAlertsEnabled) {
+            Spacer(modifier = Modifier.height(12.dp))
+            DotMatrixDivider()
+            Spacer(modifier = Modifier.height(12.dp))
+
+            SectionMicroLabel("ALERTED PRAYERS")
+            Spacer(modifier = Modifier.height(8.dp))
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                PrayerAlarmScheduler.PRAYER_NAMES.forEach { prayer ->
+                    val isEnabled = settings.enabledPrayerAlerts.contains(prayer)
+                    SettingsPillButton(
+                        label = prayer.uppercase(),
+                        selected = isEnabled,
+                        onClick = {
+                            val updated = settings.enabledPrayerAlerts.toMutableSet().apply {
+                                if (isEnabled) remove(prayer) else add(prayer)
+                            }
+                            onUpdateSettings(settings.copy(enabledPrayerAlerts = updated))
+                        },
+                        modifier = Modifier.testTag("prayer_alert_chip_${prayer.lowercase()}")
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+            DotMatrixDivider()
+            Spacer(modifier = Modifier.height(12.dp))
+
+            SectionMicroLabel("ADHAN ALERT STYLE")
+            Spacer(modifier = Modifier.height(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                AdhanAlertStyle.entries.forEach { style ->
+                    val isSelected = selectedStyle == style
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 52.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (isSelected) tokens.signalRedContainer
+                                else MaterialTheme.colorScheme.surfaceVariant
+                            )
+                            .border(
+                                1.dp,
+                                if (isSelected) tokens.signalRed else tokens.borderSubtle,
+                                RoundedCornerShape(12.dp)
+                            )
+                            .clickable {
+                                previewFeedback = null
+                                onUpdateSettings(settings.copy(adhanAlertStyle = style.label))
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("adhan_style_option_${style.key}"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = style.label,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = if (isSelected) tokens.signalRed else MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = style.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.textMuted
+                            )
+                        }
+                        if (isSelected) {
+                            Icon(
+                                imageVector = SabrZenIcons.Check,
+                                contentDescription = "Selected",
+                                tint = tokens.signalRed,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+            DotMatrixDivider()
+            Spacer(modifier = Modifier.height(12.dp))
+
+            SectionMicroLabel("ADVANCE REMINDER")
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "Optionally send a gentle reminder before each prayer begins.",
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.textMuted
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                PrayerAlarmScheduler.LEAD_MINUTE_OPTIONS.forEach { mins ->
+                    val label = if (mins == 0) "AT TIME" else "${mins}M"
+                    SettingsPillButton(
+                        label = label,
+                        selected = settings.reminderLeadMinutes == mins,
+                        onClick = { onUpdateSettings(settings.copy(reminderLeadMinutes = mins)) },
+                        modifier = Modifier.testTag("lead_time_option_${mins}")
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+            DotMatrixDivider()
+            Spacer(modifier = Modifier.height(12.dp))
+
+            SabrZenButton(
+                text = "Preview Alert (${selectedStyle.label})",
+                onClick = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationGranted) {
+                        pendingPreviewAfterPermission = true
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        val sent = PrayerAlarmScheduler.sendTestNotification(context, selectedStyle)
+                        previewFeedback = if (sent) "Preview sent (${selectedStyle.label})"
+                        else "Allow notifications to preview alerts"
+                    }
+                },
+                style = SabrZenButtonStyle.OUTLINED,
+                leadingIcon = SabrZenIcons.Clock,
+                modifier = Modifier.fillMaxWidth(),
+                testTag = "preview_adhan_alert_button"
+            )
+            if (!previewFeedback.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = previewFeedback.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.textMuted
+                )
+            }
+        }
     }
 }
 

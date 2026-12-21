@@ -127,6 +127,9 @@ class PreferencesRepository(context: Context) {
             showTajweed = prefs.getBoolean("show_tajweed", true),
             keepScreenOnReading = prefs.getBoolean("keep_screen_on", true),
             prayerAlertsEnabled = prefs.getBoolean("prayer_alerts", true),
+            enabledPrayerAlerts = prefs.getStringSet("enabled_prayer_alerts", null)
+                ?.filterTo(linkedSetOf()) { it in PRAYER_NAMES }
+                ?: PRAYER_NAMES.toSet(),
             adhanAlertStyle = prefs.getString("adhan_style", "Chime & Vibrate") ?: "Chime & Vibrate",
             dailyQuranReminder = prefs.getBoolean("daily_quran_reminder", true),
             dailyHadithReminder = prefs.getBoolean("daily_hadith_reminder", false),
@@ -168,6 +171,7 @@ class PreferencesRepository(context: Context) {
             .putBoolean("show_tajweed", settings.showTajweed)
             .putBoolean("keep_screen_on", settings.keepScreenOnReading)
             .putBoolean("prayer_alerts", settings.prayerAlertsEnabled)
+            .putStringSet("enabled_prayer_alerts", HashSet(settings.enabledPrayerAlerts.filter { it in PRAYER_NAMES }))
             .putString("adhan_style", settings.adhanAlertStyle)
             .putBoolean("daily_quran_reminder", settings.dailyQuranReminder)
             .putBoolean("daily_hadith_reminder", settings.dailyHadithReminder)

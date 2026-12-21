@@ -1278,4 +1278,132 @@ class SabrZenRobolectricTest {
             java.util.TimeZone.setDefault(originalTz)
         }
     }
+
+    @Test
+    fun `adhan alert styles and upcoming alarm computation work accurately`() {
+        assertEquals(
+            com.example.alerts.AdhanAlertStyle.CHIME_VIBRATE,
+            com.example.alerts.AdhanAlertStyle.fromStoredValue("Chime & Vibrate")
+        )
+        assertEquals(
+            com.example.alerts.AdhanAlertStyle.SILENT,
+            com.example.alerts.AdhanAlertStyle.fromStoredValue("Silent")
+        )
+        assertEquals(
+            com.example.alerts.AdhanAlertStyle.FULL_ALARM,
+            com.example.alerts.AdhanAlertStyle.fromStoredValue("full_alarm")
+        )
+        assertEquals(
+            com.example.alerts.AdhanAlertStyle.VIBRATE_ONLY,
+            com.example.alerts.AdhanAlertStyle.fromStoredValue("Vibrate Only")
+        )
+        assertEquals(
+            com.example.alerts.AdhanAlertStyle.CHIME_VIBRATE,
+            com.example.alerts.AdhanAlertStyle.fromStoredValue("unknown_style")
+        )
+
+        val dhakaTz = java.util.TimeZone.getTimeZone("Asia/Dhaka")
+        val nowMillis = java.util.Calendar.getInstance(dhakaTz).apply {
+            set(2026, java.util.Calendar.JUNE, 15, 10, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val baseSettings = com.example.data.UserSettings(
+            location = "Dhaka, Bangladesh",
+            latitude = 23.8103,
+            longitude = 90.4125,
+            hasCoordinates = true,
+            timezone = "Asia/Dhaka",
+            prayerAlertsEnabled = false,
+            enabledPrayerAlerts = setOf("Fajr", "Maghrib"),
+            reminderLeadMinutes = 10
+        )
+
+        // Disabled -> no alarms scheduled
+        assertEquals(0, com.example.alerts.PrayerAlarmScheduler.computeUpcomingAlarms(baseSettings, nowMillis).size)
+
+        // Enabled subset with 10m advance reminder -> 2 exact + 2 pre-reminders = 4 alarms
+        val enabled = baseSettings.copy(prayerAlertsEnabled = true)
+        val alarms = com.example.alerts.PrayerAlarmScheduler.computeUpcomingAlarms(enabled, nowMillis)
+        assertEquals(4, alarms.size)
+        org.junit.Assert.assertTrue(alarms.all { it.triggerAtMillis > nowMillis })
+        org.junit.Assert.assertTrue(alarms.all { it.prayerName in setOf("Fajr", "Maghrib") })
+
+        val maghribExact = alarms.first { it.prayerName == "Maghrib" && !it.isPreReminder }
+        val maghribPre = alarms.first { it.prayerName == "Maghrib" && it.isPreReminder }
+        assertEquals(10 * 60_000L, maghribExact.triggerAtMillis - maghribPre.triggerAtMillis)
+
+        // Fajr has already passed at 10:00 AM, so it must roll forward to tomorrow (> 12h away)
+        val fajrExact = alarms.first { it.prayerName == "Fajr" && !it.isPreReminder }
+        org.junit.Assert.assertTrue(
+            "Passed Fajr should roll to tomorrow",
+            fajrExact.triggerAtMillis - nowMillis > 12L * 3600_000L
+        )
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h915dp-mdpi")
+    fun `prayer alerts settings persist and expose zero api terminology`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val prefsRepo = com.example.data.PreferencesRepository(app)
+        prefsRepo.clearAllData()
+        try {
+            val saved = com.example.data.UserSettings(
+                onboardingCompleted = true,
+                prayerAlertsEnabled = true,
+                enabledPrayerAlerts = setOf("Fajr", "Dhuhr", "Isha"),
+                adhanAlertStyle = com.example.alerts.AdhanAlertStyle.GENTLE_BELL.label,
+                reminderLeadMinutes = 15
+            )
+            prefsRepo.saveSettings(saved)
+            val loaded = prefsRepo.loadSettings()
+            assertEquals(setOf("Fajr", "Dhuhr", "Isha"), loaded.enabledPrayerAlerts)
+            assertEquals(com.example.alerts.AdhanAlertStyle.GENTLE_BELL.label, loaded.adhanAlertStyle)
+            assertEquals(15, loaded.reminderLeadMinutes)
+
+            val viewModel = SabrZenViewModel(app)
+            composeRule.setContent {
+                val state by viewModel.uiState.collectAsState()
+                SabrZenTheme(themeMode = state.settings.themeMode) {
+                    SabrZenAppRoot(
+                        viewModel = viewModel,
+                        uiState = state,
+                        skipSplashForTest = true
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("nav_settings").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("settings_category_prayer_calculation").performClick()
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("settings_detail_prayer_calculation").performScrollToKey("prayer_alerts_card")
+            composeRule.onNodeWithTag("prayer_alerts_card").assertIsDisplayed()
+            composeRule.onNodeWithTag("prayer_alerts_toggle").assertExists()
+
+            // Toggle Fajr off and select Full Alarm + 10m advance reminder
+            composeRule.onNodeWithTag("prayer_alert_chip_fajr").performScrollTo().performClick()
+            composeRule.waitForIdle()
+            assertFalse(viewModel.uiState.value.settings.enabledPrayerAlerts.contains("Fajr"))
+
+            composeRule.onNodeWithTag("adhan_style_option_full_alarm").performScrollTo().performClick()
+            composeRule.waitForIdle()
+            assertEquals(
+                com.example.alerts.AdhanAlertStyle.FULL_ALARM.label,
+                viewModel.uiState.value.settings.adhanAlertStyle
+            )
+
+            composeRule.onNodeWithTag("lead_time_option_10").performScrollTo().performClick()
+            composeRule.waitForIdle()
+            assertEquals(10, viewModel.uiState.value.settings.reminderLeadMinutes)
+
+            composeRule.onNodeWithTag("preview_adhan_alert_button").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithText("Aladhan", substring = true, ignoreCase = true).assertDoesNotExist()
+            composeRule.onNodeWithText("API", substring = true).assertDoesNotExist()
+        } finally {
+            prefsRepo.clearAllData()
+        }
+    }
 }

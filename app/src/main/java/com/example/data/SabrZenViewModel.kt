@@ -1,21 +1,17 @@
 package com.example.data
 
-import android.Manifest
 import android.app.Application
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.PackageManager
 import android.location.LocationListener
-import android.os.Build
-import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
+import com.example.alerts.PrayerAlarmScheduler
+import com.example.alerts.PrayerAlertChannels
 import com.example.audio.QuranAudioDownloader
 import com.example.audio.QuranPlaybackManager
 import kotlinx.coroutines.Deferred
@@ -158,7 +154,6 @@ class SabrZenViewModel(application: Application) : AndroidViewModel(application)
     val tafsirSources: List<TafsirSource> = TafsirCatalog.sources
     val translationEditions: List<TranslationEdition> = TranslationCatalog.editions
 
-    private var lastNotifiedKey: String? = null
     private var locationListener: LocationListener? = null
     private var timeChangeReceiver: BroadcastReceiver? = null
     private var currentAyahTranslationsJob: Job? = null
@@ -176,7 +171,12 @@ class SabrZenViewModel(application: Application) : AndroidViewModel(application)
         playbackManager.updateCatalog(_surahs.value)
         playbackManager.reattachActiveSessionIfRunning()
         viewModelScope.launch(Dispatchers.IO) {
-            ensureNotificationChannel(application)
+            PrayerAlertChannels.ensureAllChannels(application)
+            PrayerAlarmScheduler.rescheduleAll(
+                context = application,
+                settings = _uiState.value.settings,
+                altitudeMeters = _uiState.value.altitudeMeters
+            )
         }
         registerSystemTimeReceiver(application)
         refreshLocationIfPermitted()
@@ -715,7 +715,7 @@ class SabrZenViewModel(application: Application) : AndroidViewModel(application)
 
     fun refreshTimeAndPrayerData(now: Date = Date()) {
         val deviceTz = TimeZone.getDefault()
-        val updated = _uiState.updateAndGet { state ->
+        _uiState.update { state ->
             val effectiveSettings = resolveEffectiveSettings(state.settings, deviceTz)
             val (prayerTimes, hijri) = resolvePrayerDataMemoized(effectiveSettings, now, state.altitudeMeters)
             val next = computeNextPrayer(effectiveSettings, prayerTimes, now, state.altitudeMeters)
@@ -734,7 +734,6 @@ class SabrZenViewModel(application: Application) : AndroidViewModel(application)
                 currentPrayerName = currentPrayer
             )
         }
-        checkBackgroundPrayerAlert(now, updated.settings, updated.prayerTimes)
     }
 
     fun syncPrayerTimes(force: Boolean = false) {
@@ -932,6 +931,7 @@ class SabrZenViewModel(application: Application) : AndroidViewModel(application)
         refreshTimeAndPrayerData()
         refreshLocationIfPermitted()
         syncPrayerTimes(force = false)
+        reschedulePrayerAlarmsAsync(_uiState.value.settings, _uiState.value.altitudeMeters)
         if (locationListener == null) {
             registerLocationUpdatesIfPermitted()
         }
@@ -1031,12 +1031,20 @@ class SabrZenViewModel(application: Application) : AndroidViewModel(application)
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
                 refreshTimeAndPrayerData()
-                if (intent?.action == Intent.ACTION_TIMEZONE_CHANGED) {
-                    refreshLocationIfPermitted()
-                    syncPrayerTimes(force = false)
-                } else if (intent?.action == Intent.ACTION_DATE_CHANGED) {
-                    reloadPrayerTrackerForToday()
-                    syncPrayerTimes(force = false)
+                when (intent?.action) {
+                    Intent.ACTION_TIMEZONE_CHANGED -> {
+                        refreshLocationIfPermitted()
+                        syncPrayerTimes(force = false)
+                        reschedulePrayerAlarmsAsync(_uiState.value.settings, _uiState.value.altitudeMeters)
+                    }
+                    Intent.ACTION_TIME_CHANGED -> {
+                        reschedulePrayerAlarmsAsync(_uiState.value.settings, _uiState.value.altitudeMeters)
+                    }
+                    Intent.ACTION_DATE_CHANGED -> {
+                        reloadPrayerTrackerForToday()
+                        syncPrayerTimes(force = false)
+                        reschedulePrayerAlarmsAsync(_uiState.value.settings, _uiState.value.altitudeMeters)
+                    }
                 }
             }
         }
@@ -1148,6 +1156,22 @@ class SabrZenViewModel(application: Application) : AndroidViewModel(application)
         ) {
             refreshScheduleDayFromCache(_scheduleDayState.value.dayOffset)
         }
+        val alarmsAffectingChanged =
+            prevState.settings.prayerAlertsEnabled != effectiveSettings.prayerAlertsEnabled ||
+                prevState.settings.enabledPrayerAlerts != effectiveSettings.enabledPrayerAlerts ||
+                prevState.settings.adhanAlertStyle != effectiveSettings.adhanAlertStyle ||
+                prevState.settings.reminderLeadMinutes != effectiveSettings.reminderLeadMinutes ||
+                prevState.settings.calculationMethod != effectiveSettings.calculationMethod ||
+                prevState.settings.madhab != effectiveSettings.madhab ||
+                prevState.settings.highLatitudeRule != effectiveSettings.highLatitudeRule ||
+                prevState.settings.latitude != effectiveSettings.latitude ||
+                prevState.settings.longitude != effectiveSettings.longitude ||
+                prevState.settings.hasCoordinates != effectiveSettings.hasCoordinates ||
+                prevState.settings.timezone != effectiveSettings.timezone ||
+                prevState.altitudeMeters != nextAltitude
+        if (alarmsAffectingChanged) {
+            reschedulePrayerAlarmsAsync(effectiveSettings, nextAltitude)
+        }
         if (effectiveSettings.locationSource == LocationSource.MANUAL) {
             LocationHelper.unregisterLocationUpdates(app, locationListener)
             locationListener = null
@@ -1227,67 +1251,15 @@ class SabrZenViewModel(application: Application) : AndroidViewModel(application)
         repo.saveBookmarks(next.bookmarkedAyahKeys)
     }
 
-    private fun checkBackgroundPrayerAlert(
-        now: Date,
-        settings: UserSettings,
-        prayerTimes: PrayerTimeData
-    ) {
-        if (!settings.prayerAlertsEnabled) return
-        val context = getApplication<Application>()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            return
+    private fun reschedulePrayerAlarmsAsync(settings: UserSettings, altitudeMeters: Double) {
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            PrayerAlarmScheduler.rescheduleAll(
+                context = app,
+                settings = settings,
+                altitudeMeters = altitudeMeters
+            )
         }
-
-        val tz = TimeZone.getTimeZone(prayerTimes.timezone.ifBlank { TimeZone.getDefault().id })
-        val zoned = now.toInstant().atZone(tz.toZoneId())
-        val nowMinuteOfDay = zoned.hour * 60 + zoned.minute
-        val dayKey = zoned.format(ISO_DATE_FORMATTER)
-
-        val prayers = listOf(
-            "Fajr" to prayerTimes.fajr,
-            "Dhuhr" to prayerTimes.dhuhr,
-            "Asr" to prayerTimes.asr,
-            "Maghrib" to prayerTimes.maghrib,
-            "Isha" to prayerTimes.isha
-        )
-
-        for ((name, timeStr) in prayers) {
-            val targetSeconds = PrayerCalculator.parseTimeToSeconds(timeStr) ?: continue
-            val alertMinuteOfDay = ((targetSeconds / 60 - settings.reminderLeadMinutes) % 1440 + 1440) % 1440
-            if (nowMinuteOfDay == alertMinuteOfDay) {
-                val key = "$dayKey:$name:$alertMinuteOfDay"
-                if (lastNotifiedKey != key) {
-                    lastNotifiedKey = key
-                    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                    val builder = NotificationCompat.Builder(context, "sabrzen_prayer_alerts")
-                        .setSmallIcon(R.mipmap.ic_launcher)
-                        .setContentTitle("SabrZen • $name")
-                        .setContentText("$name at $timeStr (${settings.location})")
-                        .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-                        .setAutoCancel(true)
-                    if (settings.adhanAlertStyle == "Silent") {
-                        builder.setSilent(true)
-                    }
-                    manager?.notify(1001 + name.hashCode(), builder.build())
-                }
-                break
-            }
-        }
-    }
-
-    private fun ensureNotificationChannel(context: Context) {
-        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-        val channel = NotificationChannel(
-            "sabrzen_prayer_alerts",
-            context.getString(R.string.notification_channel_prayer_name),
-            NotificationManager.IMPORTANCE_DEFAULT
-        ).apply {
-            description = context.getString(R.string.notification_channel_prayer_desc)
-        }
-        manager?.createNotificationChannel(channel)
     }
 
     companion object {
@@ -1296,6 +1268,5 @@ class SabrZenViewModel(application: Application) : AndroidViewModel(application)
         private val CLOCK_12_FORMATTER = DateTimeFormatter.ofPattern("hh:mm", Locale.US)
         private val SECONDS_FORMATTER = DateTimeFormatter.ofPattern("ss", Locale.US)
         private val PERIOD_FORMATTER = DateTimeFormatter.ofPattern("a", Locale.US)
-        private val ISO_DATE_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.US)
     }
 }
